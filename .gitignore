@@ -1,0 +1,4 @@
+bench/large.*
+bench/as/large.ts
+bench/as/node_modules
+__pycache__/

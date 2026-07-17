@@ -1,0 +1,14 @@
+struct P { x: i32 }
+static p: P;
+global g: i32 = 10;
+array arr: i32[3];
+fn main() {
+    let p: i32 = 3;
+    p = p + 1;
+    p.x = 100;
+    arr[1] = p.x + p;
+    print(p);
+    print(p.x);
+    print(arr[1]);
+    print(g);
+}

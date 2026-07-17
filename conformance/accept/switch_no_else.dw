@@ -1,0 +1,16 @@
+// no else part: a value with no case runs nothing and the switch is left
+fn main() -> i32 {
+    let x: i32 = 0;
+    let acc: i32 = 7;
+    while x < 6 {
+        switch x {
+            case 0 { acc = acc + 1; }
+            case 1 { acc = acc + 2; }
+            case 2 { acc = acc + 3; }
+        }
+        x = x + 1;
+    }
+    print(acc);
+    print(x);
+    return 0;
+}

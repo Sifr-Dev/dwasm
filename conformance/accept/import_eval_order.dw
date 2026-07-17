@@ -1,0 +1,6 @@
+import fn tick() -> i32;
+
+fn main() {
+    print(tick() * 10 + tick());
+    print(tick() - tick());
+}

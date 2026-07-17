@@ -1,0 +1,13 @@
+memory 2;
+array a: f64[4];
+fn add(x: f64, y: f64) -> f64 {
+    return x + y;
+}
+fn main() {
+    let i: i32 = 1;
+    a[0] = 1.5;
+    a[i] = 2.25;
+    a[2] = add(a[0], a[i]);
+    a[3] = a[2] * 100.0;
+    print(i32(a[3]));
+}

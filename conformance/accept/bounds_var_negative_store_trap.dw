@@ -1,0 +1,9 @@
+array a: i64[2];
+fn main() -> i32 {
+    let i: i32 = -1;
+    a[0] = 7;
+    print(a[0]);
+    a[i] = 1;
+    print(8);
+    return 0;
+}

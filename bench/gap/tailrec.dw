@@ -1,0 +1,11 @@
+memory 70;
+fn count(n: i32, acc: i32) -> i32 {
+    if n == 0 {
+        return acc;
+    }
+    return count(n - 1, acc + 1);
+}
+fn main() -> i32 {
+    print(count(3000000, 0));
+    return 0;
+}

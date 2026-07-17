@@ -1,0 +1,24 @@
+// Short-circuit evaluation, comparisons and negation.
+fn noisy(value: i32) -> i32 {
+    print(value);
+    return value;
+}
+
+fn main() -> i32 {
+    let zero: i32 = 0;
+    let one: i32 = 1;
+    if zero != 0 && noisy(1) != 0 {
+        print(111);
+    } else {
+        print(222);
+    }
+    if one != 0 || noisy(2) != 0 {
+        print(333);
+    }
+    print(!zero);
+    print(!one);
+    print(one < 2);
+    print(one >= 2);
+    print(zero == 0);
+    return 0;
+}

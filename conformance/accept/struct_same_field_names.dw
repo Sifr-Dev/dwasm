@@ -1,0 +1,11 @@
+struct A { n: i32, m: i32 }
+struct B { n: i64, m: i32 }
+static a: A;
+static b: B;
+fn main() {
+    a.n = 1; a.m = 2;
+    b.n = 4000000000; b.m = 3;
+    print(a.n + a.m);
+    print(b.n + i64(b.m));
+    print(a.m * b.m);
+}

@@ -1,0 +1,3 @@
+static p: P;
+struct P { a: i32 }
+fn main() {}

@@ -1,0 +1,11 @@
+memory 2;
+array u: u8[4];
+array s: i8[4];
+fn main() {
+    u[0] = 200;
+    u[1] = 7;
+    s[0] = 200;
+    s[1] = -5;
+    print(u[0] + u[1]);
+    print(s[0] + s[1]);
+}

@@ -1,0 +1,1 @@
+fn main() -> i32 { store32(100, 0 - 1); print(load32(100)); print(load8(100)); print(load8(103)); store8(200, 300); print(load8(200)); store64(300, 4294967296); print(load32(300)); print(load32(304)); print(load64(300) == 4294967296); store8(400, 255); print(load8(400)); return 0; }

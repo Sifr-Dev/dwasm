@@ -1,0 +1,1 @@
+fn main(){ write_out("ok\x0a", 3); }

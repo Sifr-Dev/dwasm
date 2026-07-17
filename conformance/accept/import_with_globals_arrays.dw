@@ -1,0 +1,12 @@
+global g: i32 = 7;
+array a: i32[4];
+import fn inc(x: i32) -> i32;
+import fn mul64(a: i64, b: i64) -> i64;
+
+fn main() {
+    a[2] = inc(g);
+    g = a[2] * 2;
+    print(g);
+    print(mul64(i64(g), 1000000000000));
+    print(a[inc(3)]);
+}

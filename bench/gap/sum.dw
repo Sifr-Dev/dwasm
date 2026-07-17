@@ -1,0 +1,21 @@
+memory 70;
+array a: i32[1000000];
+fn main() -> i32 {
+    let total: i32 = 0;
+    let r: i32 = 0;
+    let i: i32 = 0;
+    while i < 1000000 {
+        a[i] = i % 251;
+        i = i + 1;
+    }
+    while r < 10 {
+        i = 0;
+        while i < 1000000 {
+            total = total + a[i];
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    print(total);
+    return 0;
+}

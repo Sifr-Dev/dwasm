@@ -1,0 +1,292 @@
+// ------------------------------------------------------------------- helpers
+
+fn cstrlen(p: i32) -> i32 {
+    let n: i32 = 0;
+    while load8(p + n) != 0 {
+        n = n + 1;
+    }
+    return n;
+}
+
+// two byte ranges are equal
+fn same(a: i32, b: i32, n: i32) -> i32 {
+    let i: i32 = 0;
+    while i + 4 <= n {
+        if load32(a + i) != load32(b + i) {
+            return 0;
+        }
+        i = i + 4;
+    }
+    while i < n {
+        if load8(a + i) != load8(b + i) {
+            return 0;
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// two spans of the source have the same text
+fn span_eq(s1: i32, e1: i32, s2: i32, e2: i32) -> i32 {
+    if e1 - s1 != e2 - s2 {
+        return 0;
+    }
+    return same(s1, s2, e1 - s1);
+}
+
+// a span has the same text as a null terminated literal
+fn lit_eq(s: i32, e: i32, lit: i32) -> i32 {
+    let n: i32 = cstrlen(lit);
+    if e - s != n {
+        return 0;
+    }
+    return same(s, lit, n);
+}
+
+// ------------------------------------------------------------------ buffers
+// A buffer descriptor is two words: the write pointer and the end address.
+
+fn buf_init(desc: i32, start: i32, end: i32) {
+    store32(desc, start);
+    store32(desc + 4, end);
+}
+
+fn buf_len(desc: i32, start: i32) -> i32 {
+    return load32(desc) - start;
+}
+
+fn bput(desc: i32, b: i32) {
+    let p: i32 = load32(desc);
+    if p >= load32(desc + 4) {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, b);
+    store32(desc, p + 1);
+}
+
+fn bcopy(desc: i32, from: i32, n: i32) {
+    let p: i32 = load32(desc);
+    if p + n > load32(desc + 4) {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    memcopy(p, from, n);
+    store32(desc, p + n);
+}
+
+fn uleb_len(v: i32) -> i32 {
+    let n: i32 = 1;
+    let r: i32 = v / 128;
+    while r != 0 {
+        n = n + 1;
+        r = r / 128;
+    }
+    return n;
+}
+
+fn uleb(desc: i32, v: i32) {
+    if v < 128 {
+        bput(desc, v);
+        return;
+    }
+    let r: i32 = v;
+    while r >= 128 {
+        bput(desc, r % 128 + 128);
+        r = r / 128;
+    }
+    bput(desc, r);
+}
+
+// signed LEB128. The shift is a floor division so negative values work.
+fn sleb(desc: i32, v: i64) {
+    let r: i64 = v;
+    let more: i32 = 1;
+    while more {
+        let m: i64 = r % 128;
+        let q: i64 = r / 128;
+        if m < 0 {
+            m = m + 128;
+            q = q - 1;
+        }
+        r = q;
+        let byte: i32 = i32(m);
+        let sign: i32 = byte >= 64;
+        if (r == 0 && !sign) || (r == -1 && sign) {
+            bput(desc, byte);
+            more = 0;
+        } else {
+            bput(desc, byte + 128);
+        }
+    }
+}
+
+// ------------------------------------------------------------------- errors
+
+// write a decimal number at dst and return the address after it
+fn put_dec(dst: i32, n: i32) -> i32 {
+    let digits: i32 = 1;
+    let t: i32 = n / 10;
+    while t != 0 {
+        digits = digits + 1;
+        t = t / 10;
+    }
+    let k: i32 = digits;
+    let v: i32 = n;
+    while k > 0 {
+        store8(dst + k - 1, 48 + v % 10);
+        v = v / 10;
+        k = k - 1;
+    }
+    return dst + digits;
+}
+
+fn put_cstr(dst: i32, s: i32) -> i32 {
+    let n: i32 = cstrlen(s);
+    memcopy(dst, s, n);
+    return dst + n;
+}
+
+// print "line:col: first second" and stop. second may be 0.
+fn fail2(pos: i32, first: i32, second: i32) {
+    let stop: i32 = pos;
+    if pos >= NAMEBUF && pos < NAMEBUF + NAMEBUF_MAX + 4 {
+        stop = load32(pos - 4);
+    }
+    let last: i32 = SRC + load32(S_SRCLEN);
+    if stop > last {
+        stop = last;
+    }
+    let line: i32 = 1;
+    let col: i32 = 1;
+    let i: i32 = SRC;
+    while i < stop {
+        if load8(i) == 10 {
+            line = line + 1;
+            col = 1;
+        } else {
+            col = col + 1;
+        }
+        i = i + 1;
+    }
+    let p: i32 = put_dec(MSG, line);
+    store8(p, 58);
+    p = put_dec(p + 1, col);
+    store8(p, 58);
+    store8(p + 1, 32);
+    p = put_cstr(p + 2, first);
+    if second != 0 {
+        p = put_cstr(p, second);
+    }
+    store8(p, 10);
+    p = p + 1;
+    // the source line and a caret under the column, as long as the line is short
+    let ls: i32 = stop;
+    while ls > SRC && load8(ls - 1) != 10 {
+        ls = ls - 1;
+    }
+    let le: i32 = ls;
+    while le < last && load8(le) != 10 && load8(le) != 13 {
+        le = le + 1;
+    }
+    if le - ls <= 200 && stop <= le {
+        memcopy(p, ls, le - ls);
+        p = p + (le - ls);
+        store8(p, 10);
+        p = p + 1;
+        let k: i32 = ls;
+        while k < stop {
+            if load8(k) == 9 {
+                store8(p, 9);
+            } else {
+                store8(p, 32);
+            }
+            p = p + 1;
+            k = k + 1;
+        }
+        store8(p, 94);
+        store8(p + 1, 10);
+        p = p + 2;
+    }
+    write_out(MSG, p - MSG);
+    lexit(); // @stage1=trap();
+}
+
+fn fail(pos: i32, msg: i32) {
+    fail2(pos, msg, 0);
+}
+
+// ---------------------------------------------------------------- hash table
+// Open addressing from a name to an entry. Each slot holds the address of an
+// entry, or 0. The entry stores the name span at offset koff.
+
+fn name_hash(s: i32, e: i32) -> i32 {
+    let h: i32 = -2128831035;
+    let i: i32 = s;
+    while i < e {
+        h = bxor(h, load8(i)) * 16777619;
+        i = i + 1;
+    }
+    return band(h, HASH_MASK);
+}
+
+fn ht_find(tab: i32, koff: i32, s: i32, e: i32) -> i32 {
+    let idx: i32 = name_hash(s, e);
+    while 1 {
+        let entry: i32 = load32(tab + idx * 4);
+        if entry == 0 {
+            return 0;
+        }
+        let es: i32 = load32(entry + koff);
+        if load32(entry + koff + 4) - es == e - s && load8(es) == load8(s) && same(es, s, e - s) {
+            return entry;
+        }
+        idx = band(idx + 1, HASH_MASK);
+    }
+    return 0;
+}
+
+fn ht_insert(tab: i32, koff: i32, entry: i32) {
+    let idx: i32 = name_hash(load32(entry + koff), load32(entry + koff + 4));
+    while load32(tab + idx * 4) != 0 {
+        idx = band(idx + 1, HASH_MASK);
+    }
+    store32(tab + idx * 4, entry);
+}
+
+// ------------------------------------------------------------ work stack
+// The checker keeps its own stack of frames in linear memory instead of calling
+// itself, so the depth of the program being checked never reaches the host's call
+// stack. A frame is 32 bytes: word 0 and 1 name what it is for, 2 to 4 hold its
+// progress.
+fn fpush(a: i32, b: i32) -> i32 {
+    let p: i32 = load32(S_SP);
+    if p + 32 > STK_END {
+        fail(SRC, "the program nests deeper than this compiler can hold");
+    }
+    store32(p, a);
+    store32(p + 4, b);
+    store32(p + 8, 0);
+    store32(p + 12, 0);
+    store32(p + 16, 0);
+    store32(S_SP, p + 32);
+    return p;
+}
+
+// a frame that sets only its first two words; for frames that set the rest
+// themselves before reading it
+fn fpushl(a: i32, b: i32) -> i32 {
+    let p: i32 = load32(S_SP);
+    if p + 32 > STK_END {
+        fail(SRC, "the program nests deeper than this compiler can hold");
+    }
+    store32(p, a);
+    store32(p + 4, b);
+    store32(S_SP, p + 32);
+    return p;
+}
+
+// the frame f is finished with the result ty
+fn fdone(f: i32, ty: i32) -> i32 {
+    store32(S_SP, f);
+    return ty;
+}
+

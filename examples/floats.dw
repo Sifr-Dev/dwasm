@@ -1,0 +1,13 @@
+// f64 arithmetic, and truncation when cast back to an integer.
+fn main() -> i32 {
+    let a: f64 = 2.5;
+    let b: f64 = 4.0;
+    let c: f64 = a * b + 1.25;
+    print(i32(c));
+    print(i32(a / b * 100.0));
+    print(i32(0.0 - c));
+    let d: f64 = f64(7) / f64(2);
+    print(i32(d));
+    print(i32(f64(10) * 1.5));
+    return 0;
+}

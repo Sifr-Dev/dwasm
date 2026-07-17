@@ -1,0 +1,2 @@
+import const a = 1;
+fn main() {}

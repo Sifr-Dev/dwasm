@@ -1,0 +1,15 @@
+// export fn puts a function in the module's export section under its own name,
+// next to _start and memory. A host can call it without running main.
+export fn square(x: i32) -> i32 {
+    return x * x;
+}
+
+export fn hypot2(a: i64, b: i64) -> i64 {
+    return a * a + b * b;
+}
+
+fn main() -> i32 {
+    print(square(12));
+    print(hypot2(3, 4));
+    return 0;
+}

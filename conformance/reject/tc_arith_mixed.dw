@@ -1,0 +1,2 @@
+// expect: arithmetic needs operands of one type
+fn main(){ let a: i32 = 1; let b: i64 = 2; print(a + b); }

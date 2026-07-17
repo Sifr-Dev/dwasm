@@ -1,0 +1,2 @@
+// expect: wrong type
+fn main() { let a: f64 = 1.5; a = 2; print(i32(a)); }

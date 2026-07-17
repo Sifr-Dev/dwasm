@@ -1,0 +1,2 @@
+// expect: the declared type does not match
+fn main(){ let x: i32 = 1; let y: i64 = x; }

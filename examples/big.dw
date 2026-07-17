@@ -1,0 +1,12 @@
+// 64 bit arithmetic past the 32 bit range, including negatives.
+fn main() -> i32 {
+    let a: i64 = 1000000000000;
+    let b: i64 = 3000000000;
+    print(a + b);
+    print(a * 3);
+    print(0 - a);
+    print(a / b);
+    print(a % b);
+    print(-9223372036854775807 - 1);
+    return 0;
+}

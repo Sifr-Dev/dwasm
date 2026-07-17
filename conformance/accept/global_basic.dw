@@ -1,0 +1,4 @@
+global counter: i32 = 5;
+global big: i64 = -9000000000;
+fn bump() { counter = counter + 1; }
+fn main() -> i32 { bump(); bump(); print(counter); print(big); let counter: i32 = 100; counter = counter + 1; print(counter); return 0; }

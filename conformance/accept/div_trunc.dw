@@ -1,0 +1,1 @@
+fn main() -> i32 { let a: i32 = 0 - 7; let b: i32 = 2; print(a / b); print(a % b); print(7 % (0 - 2)); print(7 / (0 - 2)); return 0; }

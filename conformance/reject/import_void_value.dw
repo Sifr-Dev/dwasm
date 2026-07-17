@@ -1,0 +1,2 @@
+import fn bump(n: i32);
+fn main() { let x: i32 = bump(1); }

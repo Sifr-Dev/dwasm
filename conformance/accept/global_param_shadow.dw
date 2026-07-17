@@ -1,0 +1,3 @@
+global g: i32 = 7;
+fn f(g: i32) -> i32 { g = g + 1; return g; }
+fn main() -> i32 { print(f(1)); print(g); return 0; }

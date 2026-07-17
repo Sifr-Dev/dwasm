@@ -1,0 +1,2 @@
+// expect: cannot compare values of different types
+fn main() { let a: f64 = 1.5; let b: i32 = 1; if a < b { print(1); } }

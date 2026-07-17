@@ -1,0 +1,14 @@
+// Inner scopes can shadow a name; the outer value is untouched.
+fn main() -> i32 {
+    let value: i32 = 1;
+    if value == 1 {
+        let value: i32 = 2;
+        print(value);
+        if value == 2 {
+            let value: i32 = 3;
+            print(value);
+        }
+    }
+    print(value);
+    return 0;
+}

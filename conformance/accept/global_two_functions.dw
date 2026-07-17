@@ -1,0 +1,4 @@
+global a: i32 = 1;
+global b: i32 = 2;
+fn swap() { let t: i32 = a; a = b; b = t; }
+fn main() -> i32 { swap(); print(a); print(b); swap(); print(a); print(b); return 0; }

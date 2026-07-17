@@ -1,0 +1,2 @@
+fn main() { let p: i32 = "ab
+cd"; }

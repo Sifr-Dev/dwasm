@@ -1,0 +1,2 @@
+// expect: must be i32
+fn main(){ let x: i64 = 1; while x { print(1); } }

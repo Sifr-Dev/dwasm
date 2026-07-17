@@ -1,0 +1,24 @@
+// binary search over a fixed range: the midpoint is an expression, (lo + hi) / 2
+fn main() -> i32 {
+    let lo: i32 = 0;
+    let hi: i32 = 1000000000;
+    let n: i32 = 0;
+    while n < 20000000 {
+        let m: i32 = (lo + hi) / 2;
+        if m % 2 == 0 {
+            lo = m - 1;
+        } else {
+            hi = m + 1;
+        }
+        if lo < 0 {
+            lo = 0;
+        }
+        if hi > 1000000000 {
+            hi = 1000000000;
+        }
+        n = n + 1;
+    }
+    print(lo);
+    print(hi);
+    return 0;
+}

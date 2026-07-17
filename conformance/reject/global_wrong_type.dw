@@ -1,0 +1,2 @@
+global g: i32 = 1;
+fn main() -> i32 { let x: i64 = g; return 0; }

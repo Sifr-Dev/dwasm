@@ -1,0 +1,1 @@
+fn f(x: i32) -> i32 { print(x); return x; } fn main() -> i32 { if f(1) || f(2) { print(97); } if f(0) || f(0) { print(96); } print(f(0) || 5); return 0; }

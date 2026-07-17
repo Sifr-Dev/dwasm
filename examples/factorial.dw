@@ -1,0 +1,16 @@
+// Recursion over i64, so the result passes the 32 bit range quickly.
+fn factorial(n: i64) -> i64 {
+    if n <= 1 {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+fn main() -> i32 {
+    let i: i64 = 1;
+    while i <= 20 {
+        print(factorial(i));
+        i = i + 1;
+    }
+    return 0;
+}

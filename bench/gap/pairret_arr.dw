@@ -1,0 +1,17 @@
+memory 70;
+array out: i32[2];
+fn dm(a: i32) {
+    out[0] = a / 7;
+    out[1] = a % 7;
+}
+fn main() -> i32 {
+    let i: i32 = 0;
+    let acc: i32 = 0;
+    while i < 100000 {
+        dm(i * 13 + 5);
+        acc = acc + out[0] * 3 + out[1];
+        i = i + 1;
+    }
+    print(acc);
+    return 0;
+}

@@ -1,0 +1,1216 @@
+// ------------------------------------------------------------------- parser
+
+fn nnew(kind: i32) -> i32 {
+    let p: i32 = load32(S_ASTP);
+    if p + 32 > AST_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    // the tree area is never reused and starts zeroed, so the node is clean
+    store32(p, kind);
+    store32(S_ASTP, p + 32);
+    return p;
+}
+
+fn tk_start() -> i32 {
+    return load32(CUR + T_START);
+}
+
+fn advance() {
+    // eight word moves: memory.copy is a library call here and costs more
+    store32(CUR, load32(NXT));
+    store32(CUR + 4, load32(NXT + 4));
+    store32(CUR + 8, load32(NXT + 8));
+    store32(CUR + 12, load32(NXT + 12));
+    store64(CUR + 16, load64(NXT + 16));
+    if load32(NXT + T_KIND) != K_EOF {
+        lex(NXT);
+    }
+}
+
+fn at_punct(p: i32) -> i32 {
+    return load32(CUR + T_KIND) == K_PUNCT && load32(CUR + T_AUX) == p;
+}
+
+fn at_kw(k: i32) -> i32 {
+    return load32(CUR + T_KIND) == K_KW && load32(CUR + T_AUX) == k;
+}
+
+fn accept_punct(p: i32) -> i32 {
+    if load32(CUR + T_KIND) == K_PUNCT && load32(CUR + T_AUX) == p {
+        advance();
+        return 1;
+    }
+    return 0;
+}
+
+fn accept_kw(k: i32) -> i32 {
+    if load32(CUR + T_KIND) == K_KW && load32(CUR + T_AUX) == k {
+        advance();
+        return 1;
+    }
+    return 0;
+}
+
+fn expect_punct(p: i32, what: i32) {
+    if load32(CUR + T_KIND) == K_PUNCT && load32(CUR + T_AUX) == p {
+        advance();
+        return;
+    }
+    fail2(load32(CUR + T_START), "expected ", what);
+}
+
+// the identifier at the cursor: returns its start, the end is left in TMP + 20
+fn expect_ident() -> i32 {
+    if load32(CUR + T_KIND) != K_IDENT {
+        fail(load32(CUR + T_START), "expected an identifier");
+    }
+    let s: i32 = load32(CUR + T_START);
+    store32(TMP + 20, load32(CUR + T_END));
+    advance();
+    return s;
+}
+
+fn parse_type() -> i32 {
+    if load32(CUR + T_KIND) == K_KW {
+        let k: i32 = load32(CUR + T_AUX);
+        if k == KW_I32 {
+            advance();
+            return TY_I32;
+        }
+        if k == KW_I64 {
+            advance();
+            return TY_I64;
+        }
+        if k == KW_F64 {
+            advance();
+            return TY_F64;
+        }
+    }
+    fail(load32(CUR + T_START), "expected a type");
+    return 0;
+}
+
+fn parse_signed_int() -> i64 {
+    let negative: i32 = accept_punct(P_MINUS);
+    if load32(CUR + T_KIND) != K_INT {
+        fail(load32(CUR + T_START), "expected an integer literal");
+    }
+    let v: i64 = load64(CUR + T_NUM);
+    advance();
+    if negative {
+        return 0 - v;
+    }
+    return v;
+}
+
+// const NAME = 12;
+fn parse_const() {
+    advance();
+    let s: i32 = expect_ident();
+    let e: i32 = load32(TMP + 20);
+    if ht_find(CONSTTAB, 0, s, e) != 0 {
+        fail(s, "constant is declared twice");
+    }
+    if intr_find(s, e) >= 0 {
+        fail(s, "this name is a built-in");
+    }
+    if load32(S_NGLOB) != 0 {
+        if ht_find(GLOBTAB, 0, s, e) != 0 {
+            fail(s, "this name is a global");
+        }
+    }
+    if load32(S_NARR) != 0 {
+        if ht_find(ARRTAB, 0, s, e) != 0 {
+            fail(s, "this name is an array");
+        }
+    }
+    expect_punct(P_ASSIGN, "'='");
+    let v: i64 = parse_signed_int();
+    expect_punct(P_SEMI, "';'");
+    let n: i32 = load32(S_NCONST);
+    if n >= CONSTS_MAX {
+        fail(s, "too many constants for this compiler");
+    }
+    let entry: i32 = CONSTS + n * 16;
+    store32(entry, s);
+    store32(entry + 4, e);
+    store64(entry + 8, v);
+    store32(S_NCONST, n + 1);
+    ht_insert(CONSTTAB, 0, entry);
+}
+
+// global NAME: i32 = 12;
+fn parse_global() {
+    advance();
+    let s: i32 = expect_ident();
+    let e: i32 = load32(TMP + 20);
+    if load32(S_NGLOB) != 0 {
+        if ht_find(GLOBTAB, 0, s, e) != 0 {
+            fail(s, "global is declared twice");
+        }
+    }
+    if intr_find(s, e) >= 0 {
+        fail(s, "this name is a built-in");
+    }
+    if load32(S_NCONST) != 0 {
+        if ht_find(CONSTTAB, 0, s, e) != 0 {
+            fail(s, "this name is a constant");
+        }
+    }
+    expect_punct(P_COLON, "':'");
+    let ty_at: i32 = load32(CUR + T_START);
+    let ty: i32 = parse_type();
+    if ty == TY_F64 {
+        fail(ty_at, "a global is i32 or i64");
+    }
+    expect_punct(P_ASSIGN, "'='");
+    let v_at: i32 = load32(CUR + T_START);
+    let v: i64 = parse_signed_int();
+    if ty == TY_I32 {
+        if v < 0 - 2147483648 || v > 2147483647 {
+            fail(v_at, "the value does not fit the type");
+        }
+    }
+    expect_punct(P_SEMI, "';'");
+    let n: i32 = load32(S_NGLOB);
+    if n >= GLOBS_MAX {
+        fail(s, "too many globals for this compiler");
+    }
+    let entry: i32 = GLOBS + n * 24;
+    store32(entry, s);
+    store32(entry + 4, e);
+    store32(entry + 8, ty);
+    store32(entry + 12, GFLAG + n);
+    store64(entry + 16, v);
+    store32(S_NGLOB, n + 1);
+    ht_insert(GLOBTAB, 0, entry);
+}
+
+// declare one array. at is the source position for errors. The caller has checked built-in and constant names.
+fn declare_array(s: i32, e: i32, ty: i32, size32: i32, at: i32) {
+    if load32(S_NARR) != 0 {
+        if ht_find(ARRTAB, 0, s, e) != 0 {
+            fail(at, "array is declared twice");
+        }
+    }
+    let n: i32 = load32(S_NARR);
+    if n >= ARRS_MAX {
+        fail(at, "too many arrays for this compiler");
+    }
+    let off: i32 = band(load32(S_ARRBYTES) + 7, 0 - 8);
+    let entry: i32 = ARRS + n * 32;
+    store32(entry, s);
+    store32(entry + 4, e);
+    store32(entry + 8, ty);
+    store32(entry + 12, size32);
+    store32(entry + 16, off);
+    let elem: i32 = 4;
+    if ty == TY_I8 || ty == TY_U8 {
+        elem = 1;
+    } else {
+        if ty != TY_I32 {
+            elem = 8;
+        }
+    }
+    store32(S_ARRBYTES, off + size32 * elem);
+    store32(S_NARR, n + 1);
+    ht_insert(ARRTAB, 0, entry);
+}
+
+// the name "static.field" in the name buffer, preceded by the source position of the static's identifier.
+// Returns its start; its end is start + length.
+fn make_name(at: i32, s: i32, e: i32, fs: i32, fe: i32) -> i32 {
+    let used: i32 = load32(S_NAMEP);
+    let len: i32 = (e - s) + 1 + (fe - fs);
+    if used + 4 + len > NAMEBUF_MAX {
+        fail(at, "too many field accesses for this compiler");
+    }
+    let p: i32 = NAMEBUF + used;
+    store32(p, at);
+    memcopy(p + 4, s, e - s);
+    store8(p + 4 + (e - s), 46);
+    memcopy(p + 5 + (e - s), fs, fe - fs);
+    store32(S_NAMEP, used + 4 + len);
+    return p + 4;
+}
+
+// struct NAME { a: i32, b: i64 }
+fn parse_struct() {
+    advance();
+    let s: i32 = expect_ident();
+    let e: i32 = load32(TMP + 20);
+    let ns: i32 = load32(S_NSTRUCT);
+    let i: i32 = 0;
+    while i < ns {
+        let t: i32 = STRUCTTAB + i * 16;
+        if span_eq(load32(t), load32(t + 4), s, e) {
+            fail(s, "struct is declared twice");
+        }
+        i = i + 1;
+    }
+    if ns >= STRUCT_MAX {
+        fail(s, "too many structs for this compiler");
+    }
+    expect_punct(P_LBRACE, "'{'");
+    let first: i32 = load32(S_NFIELD);
+    let more: i32 = 1;
+    while more {
+        let fs: i32 = expect_ident();
+        let fe: i32 = load32(TMP + 20);
+        let nf: i32 = load32(S_NFIELD);
+        let j: i32 = first;
+        while j < nf {
+            let g: i32 = FIELDTAB + j * 12;
+            if span_eq(load32(g), load32(g + 4), fs, fe) {
+                fail(fs, "field is declared twice");
+            }
+            j = j + 1;
+        }
+        expect_punct(P_COLON, "':'");
+        let ty_at: i32 = load32(CUR + T_START);
+        let ty: i32 = parse_type();
+        if ty == TY_F64 {
+            fail(ty_at, "a field is i32 or i64");
+        }
+        if nf >= FIELD_MAX {
+            fail(fs, "too many fields for this compiler");
+        }
+        let g2: i32 = FIELDTAB + nf * 12;
+        store32(g2, fs);
+        store32(g2 + 4, fe);
+        store32(g2 + 8, ty);
+        store32(S_NFIELD, nf + 1);
+        more = accept_punct(P_COMMA);
+    }
+    expect_punct(P_RBRACE, "'}'");
+    let t2: i32 = STRUCTTAB + ns * 16;
+    store32(t2, s);
+    store32(t2 + 4, e);
+    store32(t2 + 8, first);
+    store32(t2 + 12, load32(S_NFIELD) - first);
+    store32(S_NSTRUCT, ns + 1);
+}
+
+// static NAME: STRUCT;  one single element array per field, named "NAME.field", in field order
+fn parse_static() {
+    advance();
+    let s: i32 = expect_ident();
+    let e: i32 = load32(TMP + 20);
+    if intr_find(s, e) >= 0 {
+        fail(s, "this name is a built-in");
+    }
+    if load32(S_NCONST) != 0 {
+        if ht_find(CONSTTAB, 0, s, e) != 0 {
+            fail(s, "this name is a constant");
+        }
+    }
+    expect_punct(P_COLON, "':'");
+    let ts: i32 = expect_ident();
+    let te: i32 = load32(TMP + 20);
+    let ns: i32 = load32(S_NSTRUCT);
+    let found: i32 = 0;
+    let i: i32 = 0;
+    while i < ns {
+        let t: i32 = STRUCTTAB + i * 16;
+        if span_eq(load32(t), load32(t + 4), ts, te) {
+            found = t;
+        }
+        i = i + 1;
+    }
+    if found == 0 {
+        fail(ts, "unknown struct");
+    }
+    expect_punct(P_SEMI, "';'");
+    let k: i32 = 0;
+    while k < load32(found + 12) {
+        let g: i32 = FIELDTAB + (load32(found + 8) + k) * 12;
+        let nm: i32 = make_name(s, s, e, load32(g), load32(g + 4));
+        declare_array(nm, nm + (e - s) + 1 + (load32(g + 4) - load32(g)), load32(g + 8), 1, s);
+        k = k + 1;
+    }
+}
+
+// array NAME: i32[100];
+fn parse_array() {
+    advance();
+    let s: i32 = expect_ident();
+    let e: i32 = load32(TMP + 20);
+    if load32(S_NARR) != 0 {
+        if ht_find(ARRTAB, 0, s, e) != 0 {
+            fail(s, "array is declared twice");
+        }
+    }
+    if intr_find(s, e) >= 0 {
+        fail(s, "this name is a built-in");
+    }
+    if load32(S_NCONST) != 0 {
+        if ht_find(CONSTTAB, 0, s, e) != 0 {
+            fail(s, "this name is a constant");
+        }
+    }
+    expect_punct(P_COLON, "':'");
+    let ty_at: i32 = load32(CUR + T_START);
+    let ty: i32 = 0;
+    // i8 and u8 are element types only: they are not keywords, so a local, a parameter, a return or a
+    // struct field still cannot be one, and only this position reads them.
+    if load32(CUR + T_KIND) == K_IDENT {
+        let ts: i32 = load32(CUR + T_START);
+        let te: i32 = load32(CUR + T_END);
+        if lit_eq(ts, te, "i8") {
+            ty = TY_I8;
+            advance();
+        }
+        if lit_eq(ts, te, "u8") {
+            ty = TY_U8;
+            advance();
+        }
+    }
+    if ty == 0 {
+        ty = parse_type();
+    }
+    expect_punct(P_LBRACK, "'['");
+    let n_at: i32 = load32(CUR + T_START);
+    let size: i64 = parse_signed_int();
+    if size < 1 || size > 16777216 {
+        fail(n_at, "array size must be 1 to 16777216");
+    }
+    expect_punct(P_RBRACK, "']'");
+    expect_punct(P_SEMI, "';'");
+    let size32: i32 = i32(size);
+    let n: i32 = load32(S_NARR);
+    if n >= ARRS_MAX {
+        fail(s, "too many arrays for this compiler");
+    }
+    let off: i32 = band(load32(S_ARRBYTES) + 7, 0 - 8);
+    let entry: i32 = ARRS + n * 32;
+    store32(entry, s);
+    store32(entry + 4, e);
+    store32(entry + 8, ty);
+    store32(entry + 12, size32);
+    store32(entry + 16, off);
+    let elem: i32 = 4;
+    if ty == TY_I8 || ty == TY_U8 {
+        elem = 1;
+    } else {
+        if ty != TY_I32 {
+            elem = 8;
+        }
+    }
+    store32(S_ARRBYTES, off + size32 * elem);
+    store32(S_NARR, n + 1);
+    ht_insert(ARRTAB, 0, entry);
+}
+
+// memory 64;
+fn parse_memory() {
+    advance();
+    let at_s: i32 = load32(CUR + T_START);
+    let v: i64 = parse_signed_int();
+    if v < 1 || v > 4096 {
+        fail(at_s, "memory takes a page count from 1 to 4096");
+    }
+    expect_punct(P_SEMI, "';'");
+    store32(S_PAGES, i32(v));
+}
+
+fn hex_value(c: i32) -> i32 {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    return -1;
+}
+
+// a string literal becomes an address in the string area
+fn string_literal(s: i32, e: i32) -> i32 {
+    let address: i32 = STR_BASE + buf_len(B_STR, STRDATA);
+    let i: i32 = s + 1;
+    let stop: i32 = e - 1;
+    while i < stop {
+        let c: i32 = load8(i);
+        i = i + 1;
+        if c != 92 {
+            bput(B_STR, c);
+        } else {
+            let x: i32 = 0;
+            if i < stop {
+                x = load8(i);
+            }
+            i = i + 1;
+            if x == 110 {
+                bput(B_STR, 10);
+            } else { if x == 116 {
+                bput(B_STR, 9);
+            } else { if x == 114 {
+                bput(B_STR, 13);
+            } else { if x == 48 {
+                bput(B_STR, 0);
+            } else { if x == 92 {
+                bput(B_STR, 92);
+            } else { if x == 34 {
+                bput(B_STR, 34);
+            } else { if x == 120 {
+                let hi: i32 = -1;
+                let lo: i32 = -1;
+                if i < stop {
+                    hi = hex_value(load8(i));
+                }
+                if i + 1 < stop {
+                    lo = hex_value(load8(i + 1));
+                }
+                if hi < 0 || lo < 0 {
+                    fail(s, "\\x needs two hex digits");
+                }
+                bput(B_STR, hi * 16 + lo);
+                i = i + 2;
+            } else {
+                fail(s, "unknown escape in string literal");
+            } } } } } } }
+        }
+    }
+    bput(B_STR, 0);
+    if STR_BASE + buf_len(B_STR, STRDATA) > STR_LIMIT {
+        fail(s, "too many string literals for the string area");
+    }
+    let n: i32 = nnew(NK_INT);
+    store64(n + N_A, i64(address));
+    return n;
+}
+
+fn parse_fn(imported: i32) -> i32 {
+    if !accept_kw(KW_FN) {
+        fail(load32(CUR + T_START), "expected a function declaration");
+    }
+    let ns: i32 = expect_ident();
+    let ne: i32 = load32(TMP + 20);
+    expect_punct(P_LPAREN, "'('");
+    let params: i32 = 0;
+    let plast: i32 = 0;
+    if !at_punct(P_RPAREN) {
+        let more: i32 = 1;
+        while more {
+            let ps: i32 = expect_ident();
+            let pe: i32 = load32(TMP + 20);
+            expect_punct(P_COLON, "':'");
+            let pty: i32 = parse_type();
+            let pn: i32 = nnew(NK_PARAM);
+            store32(pn + N_S, ps);
+            store32(pn + N_E, pe);
+            store32(pn + N_TY, pty);
+            if plast == 0 {
+                params = pn;
+            } else {
+                store32(plast + N_NEXT, pn);
+            }
+            plast = pn;
+            more = accept_punct(P_COMMA);
+        }
+    }
+    expect_punct(P_RPAREN, "')'");
+    let ret: i32 = 0;
+    let ret2: i32 = 0;
+    if accept_punct(P_ARROW) {
+        ret = parse_type();
+        // 0.57: a second result type, `-> i32, i32`
+        if accept_punct(P_COMMA) {
+            ret2 = parse_type();
+        }
+    }
+    let body: i32 = 0;
+    if imported {
+        expect_punct(P_SEMI, "';'");
+    } else {
+        body = parse_block();
+    }
+    let f: i32 = nnew(NK_FN);
+    store32(f + N_S, ns);
+    store32(f + N_E, ne);
+    store32(f + N_A, params);
+    store32(f + N_B, body);
+    store32(f + N_C, ret + ret2 * 256);
+    return f;
+}
+
+// The parser keeps its own stack of frames in linear memory instead of calling
+// itself, so the depth of the program being parsed never reaches the host's call
+// stack. A frame is 32 bytes (see fpush). Statements and blocks are one engine,
+// expressions another; an expression inside a statement runs on top of the
+// statement frames and is gone before the statement goes on.
+const P_BLOCK = 1;
+const P_IF = 2;
+const P_WHILE = 3;
+
+// '{' and a frame that collects the statements: word 2 first, word 3 last
+fn block_enter() {
+    expect_punct(P_LBRACE, "'{'");
+    fpush(P_BLOCK, 0);
+}
+
+// The start of one statement. A simple one is parsed whole and its node returned.
+// One with blocks inside gets its frames pushed and 0 is returned.
+// 0.56: `switch x { case 0 { ... } case 1 { ... } else { ... } }`. The parser writes the chain it means,
+// `if x == 0 { ... } else { if x == 1 { ... } else { ... } }`, and the emitter turns that chain into one
+// br_table when the labels fit a table. The subject is a name or an integer literal, so the chain reads it
+// once per comparison and the switch reads it once per case that is tested.
+fn parse_switch(at: i32) -> i32 {
+    let subj: i32 = parse_expr(0);
+    if load32(subj) != NK_VAR {
+        fail(at, "a switch subject must be a name");
+    }
+    expect_punct(P_LBRACE, "'{'");
+    let head: i32 = 0;
+    let tail: i32 = 0;
+    let ncase: i32 = 0;
+    while accept_kw(KW_CASE) {
+        if load32(CUR + T_KIND) != K_INT {
+            fail(load32(CUR + T_START), "expected an integer literal after case");
+        }
+        let v: i64 = load64(CUR + T_NUM);
+        let vat: i32 = load32(CUR + T_START);
+        advance();
+        if v < 0 || v > 2147483647 {
+            fail(vat, "a case label must be between 0 and 2147483647");
+        }
+        // a label that is already there could never run, so it is an error and not a dead case
+        let w: i32 = head;
+        while w != 0 {
+            if load64(load32(load32(w + N_A) + N_B) + N_A) == v {
+                fail(vat, "duplicate case label");
+            }
+            let wo: i32 = load32(w + N_C);
+            w = 0;
+            if wo != 0 {
+                let ws: i32 = load32(wo + N_A);
+                if ws != 0 {
+                    if load32(ws) == NK_IF {
+                        w = ws;
+                    }
+                }
+            }
+        }
+        let body: i32 = parse_block();
+        let lit: i32 = nnew(NK_INT);
+        store64(lit + N_A, v);
+        let var: i32 = nnew(NK_VAR);
+        store32(var + N_S, load32(subj + N_S));
+        store32(var + N_E, load32(subj + N_E));
+        let cond: i32 = nnew(NK_BINARY);
+        store32(cond + N_A, var);
+        store32(cond + N_B, lit);
+        store32(cond + N_C, OP_EQ);
+        let els: i32 = nnew(NK_BLOCK);
+        let node: i32 = nnew(NK_IF);
+        store32(node + N_A, cond);
+        store32(node + N_B, body);
+        store32(node + N_C, els);
+        if head == 0 {
+            head = node;
+        } else {
+            store32(tail + N_A, node);
+        }
+        tail = els;
+        ncase = ncase + 1;
+    }
+    if ncase == 0 {
+        fail(at, "a switch needs at least one case");
+    }
+    if accept_kw(KW_ELSE) {
+        let body: i32 = parse_block();
+        store32(tail + N_A, load32(body + N_A));
+    }
+    expect_punct(P_RBRACE, "'}'");
+    return head;
+}
+
+fn stmt_start() -> i32 {
+    if load32(CUR + T_KIND) == K_IDENT {
+        if load32(NXT + T_KIND) == K_PUNCT && load32(NXT + T_AUX) == P_ASSIGN {
+            let ns: i32 = expect_ident();
+            let ne: i32 = load32(TMP + 20);
+            expect_punct(P_ASSIGN, "'='");
+            let value: i32 = parse_expr(0);
+            expect_punct(P_SEMI, "';'");
+            let n: i32 = nnew(NK_ASSIGN);
+            store32(n + N_S, ns);
+            store32(n + N_E, ne);
+            store32(n + N_A, value);
+            return n;
+        }
+    }
+    if load32(CUR + T_KIND) == K_IDENT {
+        // an expression statement: no keyword or bracket to look for
+        let expr: i32 = parse_expr(0);
+        if load32(expr) == NK_INDEX && at_punct(P_ASSIGN) {
+            advance();
+            let value: i32 = parse_expr(0);
+            expect_punct(P_SEMI, "';'");
+            store32(expr, NK_ISTORE);
+            store32(expr + N_B, value);
+            return expr;
+        }
+        expect_punct(P_SEMI, "';'");
+        let n: i32 = nnew(NK_EXPRSTMT);
+        store32(n + N_A, expr);
+        return n;
+    }
+    if at_punct(P_LBRACE) {
+        block_enter();
+        return 0;
+    }
+    if accept_kw(KW_LET) {
+        let ns: i32 = expect_ident();
+        let ne: i32 = load32(TMP + 20);
+        // 0.57: `let a, b = f()` takes two results
+        let ns2: i32 = 0;
+        let ne2: i32 = 0;
+        if accept_punct(P_COMMA) {
+            ns2 = expect_ident();
+            ne2 = load32(TMP + 20);
+        }
+        let declared: i32 = 0;
+        if accept_punct(P_COLON) {
+            declared = parse_type();
+        }
+        expect_punct(P_ASSIGN, "'='");
+        let value: i32 = parse_expr(0);
+        expect_punct(P_SEMI, "';'");
+        if ns2 != 0 {
+            // the second name's span rides on a detached node, so the let node keeps its size
+            let span: i32 = nnew(NK_PARAM);
+            store32(span + N_S, ns2);
+            store32(span + N_E, ne2);
+            let pn: i32 = nnew(NK_LET2);
+            store32(pn + N_S, ns);
+            store32(pn + N_E, ne);
+            store32(pn + N_A, value);
+            store32(pn + N_TY, span);
+            return pn;
+        }
+        let n: i32 = nnew(NK_LET);
+        store32(n + N_S, ns);
+        store32(n + N_E, ne);
+        store32(n + N_A, value);
+        store32(n + N_C, declared);
+        return n;
+    }
+    if accept_kw(KW_IF) {
+        let cond: i32 = parse_expr(0);
+        fpush(P_IF, cond);
+        block_enter();
+        return 0;
+    }
+    if accept_kw(KW_WHILE) {
+        let cond: i32 = parse_expr(0);
+        fpush(P_WHILE, cond);
+        block_enter();
+        return 0;
+    }
+    if load32(CUR + T_KIND) == K_KW && load32(CUR + T_AUX) == KW_SWITCH {
+        let at: i32 = load32(CUR + T_START);
+        advance();
+        return parse_switch(at);
+    }
+    if accept_kw(KW_RETURN) {
+        let value: i32 = 0;
+        let value2: i32 = 0;
+        if !at_punct(P_SEMI) {
+            value = parse_expr(0);
+            // 0.57: `return a, b`
+            if accept_punct(P_COMMA) {
+                value2 = parse_expr(0);
+            }
+        }
+        expect_punct(P_SEMI, "';'");
+        let n: i32 = nnew(NK_RETURN);
+        store32(n + N_A, value);
+        store32(n + N_B, value2);
+        return n;
+    }
+    if accept_kw(KW_PRINT) {
+        expect_punct(P_LPAREN, "'('");
+        let value: i32 = parse_expr(0);
+        expect_punct(P_RPAREN, "')'");
+        expect_punct(P_SEMI, "';'");
+        let n: i32 = nnew(NK_PRINT);
+        store32(n + N_A, value);
+        return n;
+    }
+    let expr: i32 = parse_expr(0);
+    expect_punct(P_SEMI, "';'");
+    let n: i32 = nnew(NK_EXPRSTMT);
+    store32(n + N_A, expr);
+    return n;
+}
+
+// A block, with everything nested in it. The node of a finished statement is
+// handed to the frame under it: a block frame appends it to its list, an if frame
+// takes it as the then part or the else part, a while frame as its body.
+fn parse_block() -> i32 {
+    let base: i32 = load32(S_SP);
+    block_enter();
+    let v: i32 = 0;
+    let have: i32 = 0;
+    while load32(S_SP) > base {
+        let f: i32 = load32(S_SP) - 32;
+        let kind: i32 = load32(f);
+        if have == 0 {
+            if at_punct(P_RBRACE) {
+                expect_punct(P_RBRACE, "'}'");
+                v = nnew(NK_BLOCK);
+                store32(v + N_A, load32(f + 8));
+                store32(S_SP, f);
+                have = 1;
+            } else {
+                if load32(CUR + T_KIND) == K_EOF {
+                    fail(load32(CUR + T_START), "unterminated block");
+                }
+                v = stmt_start();
+                if v != 0 {
+                    have = 1;
+                }
+            }
+        } else {
+            if kind == P_BLOCK {
+                if load32(f + 12) == 0 {
+                    store32(f + 8, v);
+                } else {
+                    store32(load32(f + 12) + N_NEXT, v);
+                }
+                store32(f + 12, v);
+                have = 0;
+            }
+            if kind == P_WHILE {
+                let n: i32 = nnew(NK_WHILE);
+                store32(n + N_A, load32(f + 4));
+                store32(n + N_B, v);
+                store32(S_SP, f);
+                v = n;
+            }
+            if kind == P_IF {
+                if load32(f + 8) == 0 {
+                    store32(f + 12, v);
+                    if accept_kw(KW_ELSE) {
+                        store32(f + 8, 1);
+                        if accept_kw(KW_IF) {
+                            let cond: i32 = parse_expr(0);
+                            fpush(P_IF, cond);
+                        }
+                        block_enter();
+                        have = 0;
+                    } else {
+                        let n: i32 = nnew(NK_IF);
+                        store32(n + N_A, load32(f + 4));
+                        store32(n + N_B, v);
+                        store32(S_SP, f);
+                        v = n;
+                    }
+                } else {
+                    let n: i32 = nnew(NK_IF);
+                    store32(n + N_A, load32(f + 4));
+                    store32(n + N_B, load32(f + 12));
+                    store32(n + N_C, v);
+                    store32(S_SP, f);
+                    v = n;
+                }
+            }
+        }
+    }
+    return v;
+}
+
+// the binary operator at the cursor: level in TMP + 28, operator returned, or 0
+fn binary_op() -> i32 {
+    if load32(CUR + T_KIND) != K_PUNCT {
+        return 0;
+    }
+    let at: i32 = BTAB + load32(CUR + T_AUX) * 2;
+    let lv: i32 = load8(at);
+    if lv == 0 {
+        return 0;
+    }
+    store32(TMP + 28, lv - 1);
+    return load8(at + 1);
+}
+
+// fill the operator table: two bytes for each punctuation token, the level plus
+// one (0 when it is not a binary operator) and the operator
+fn btab_set(p: i32, level: i32, o: i32) {
+    store8(BTAB + p * 2, level + 1);
+    store8(BTAB + p * 2 + 1, o);
+}
+
+fn btab_init() {
+    btab_set(P_OROR, 0, OP_OR);
+    btab_set(P_ANDAND, 1, OP_AND);
+    btab_set(P_EQEQ, 2, OP_EQ);
+    btab_set(P_NE, 2, OP_NE);
+    btab_set(P_LT, 3, OP_LT);
+    btab_set(P_LE, 3, OP_LE);
+    btab_set(P_GT, 3, OP_GT);
+    btab_set(P_GE, 3, OP_GE);
+    btab_set(P_PLUS, 4, OP_ADD);
+    btab_set(P_MINUS, 4, OP_SUB);
+    btab_set(P_STAR, 5, OP_MUL);
+    btab_set(P_SLASH, 5, OP_DIV);
+    btab_set(P_PERCENT, 5, OP_REM);
+}
+
+// Expressions. precedence climbing with frames instead of calls:
+//   E_LEFT   a parse_expr that has not finished: word 1 the lowest level it takes,
+//            word 2 the left side so far
+//   E_RIGHT  the same, waiting for the right side of the operator in word 3
+//   E_UNARY  a - or ! (word 1 the token) waiting for its operand
+//   E_PAREN  a bracket waiting for its expression
+//   E_CAST   i32( i64( f64( (word 1 the keyword) waiting for its expression
+//   E_CALL   a call (words 1 and 2 the name, 3 and 4 the first and last argument)
+const E_LEFT = 1;
+const E_RIGHT = 2;
+const E_UNARY = 3;
+const E_PAREN = 4;
+const E_CAST = 5;
+const E_CALL = 6;
+const E_INDEX = 7;
+
+fn call_node(s: i32, e: i32, first: i32) -> i32 {
+    if lit_eq(s, e, "read_in") {
+        store32(S_USEREAD, 1);
+    }
+    let n: i32 = nnew(NK_CALL);
+    store32(n + N_S, s);
+    store32(n + N_E, e);
+    store32(n + N_A, first);
+    return n;
+}
+
+// The start of an operand. A whole leaf is returned as a node. A prefix (a sign,
+// a bracket, a cast, a call with arguments) pushes its frame and returns 0, and
+// the next call starts the operand inside it.
+fn operand_start() -> i32 {
+    let kind: i32 = load32(CUR + T_KIND);
+    let s: i32 = load32(CUR + T_START);
+    let e: i32 = load32(CUR + T_END);
+    if kind == K_PUNCT {
+        let p: i32 = load32(CUR + T_AUX);
+        if p == P_MINUS || p == P_BANG {
+            advance();
+            fpushl(E_UNARY, p);
+            return 0;
+        }
+        if p == P_LPAREN {
+            advance();
+            fpushl(E_PAREN, 0);
+            fpushl(E_LEFT, 0);
+            return 0;
+        }
+    }
+    if kind == K_INT {
+        let v: i64 = load64(CUR + T_NUM);
+        advance();
+        let n: i32 = nnew(NK_INT);
+        store64(n + N_A, v);
+        return n;
+    }
+    if kind == K_FLOAT {
+        let v: i64 = load64(CUR + T_NUM);
+        advance();
+        let n: i32 = nnew(NK_FLOAT);
+        store64(n + N_A, v);
+        store32(n + N_S, s);
+        store32(n + N_E, e);
+        return n;
+    }
+    if kind == K_STR {
+        advance();
+        return string_literal(s, e);
+    }
+    if kind == K_KW {
+        let k: i32 = load32(CUR + T_AUX);
+        if k == KW_TRUE || k == KW_FALSE {
+            advance();
+            let n: i32 = nnew(NK_BOOL);
+            store32(n + N_A, k == KW_TRUE);
+            return n;
+        }
+        if k == KW_I32 || k == KW_I64 || k == KW_F64 {
+            advance();
+            expect_punct(P_LPAREN, "'('");
+            fpushl(E_CAST, k);
+            fpushl(E_LEFT, 0);
+            return 0;
+        }
+        fail(s, "expected an expression");
+    }
+    if kind == K_IDENT {
+        advance();
+        if accept_punct(P_LPAREN) {
+            if at_punct(P_RPAREN) {
+                expect_punct(P_RPAREN, "')'");
+                return call_node(s, e, 0);
+            }
+            let f: i32 = fpush(E_CALL, s);
+            store32(f + 8, e);
+            fpushl(E_LEFT, 0);
+            return 0;
+        }
+        if accept_punct(P_DOT) {
+            let fs: i32 = expect_ident();
+            let fe: i32 = load32(TMP + 20);
+            let nm: i32 = make_name(s, s, e, fs, fe);
+            let n: i32 = nnew(NK_INDEX);
+            store32(n + N_S, nm);
+            store32(n + N_E, nm + (e - s) + 1 + (fe - fs));
+            let z: i32 = nnew(NK_INT);
+            store64(z + N_A, 0);
+            store32(n + N_A, z);
+            return n;
+        }
+        if accept_punct(P_LBRACK) {
+            let f: i32 = fpush(E_INDEX, s);
+            store32(f + 8, e);
+            fpushl(E_LEFT, 0);
+            return 0;
+        }
+        let entry: i32 = 0;
+        if load32(S_NCONST) != 0 {
+            entry = ht_find(CONSTTAB, 0, s, e);
+        }
+        if entry != 0 {
+            let n: i32 = nnew(NK_INT);
+            store64(n + N_A, load64(entry + 8));
+            return n;
+        }
+        let n: i32 = nnew(NK_VAR);
+        store32(n + N_S, s);
+        store32(n + N_E, e);
+        return n;
+    }
+    fail(s, "expected an expression");
+    return 0;
+}
+
+// the operand at the cursor starts with a sign, a bracket, a cast or a call: it
+// needs frames of its own
+fn at_prefix() -> i32 {
+    let kind: i32 = load32(CUR + T_KIND);
+    let aux: i32 = load32(CUR + T_AUX);
+    if kind == K_PUNCT && (aux == P_MINUS || aux == P_BANG || aux == P_LPAREN) {
+        return 1;
+    }
+    if kind == K_KW && (aux == KW_I32 || aux == KW_I64 || aux == KW_F64) {
+        return 1;
+    }
+    if kind == K_IDENT && load32(NXT + T_KIND) == K_PUNCT && load32(NXT + T_AUX) == P_LPAREN {
+        return 1;
+    }
+    if kind == K_IDENT && load32(NXT + T_KIND) == K_PUNCT && load32(NXT + T_AUX) == P_LBRACK {
+        return 1;
+    }
+    return 0;
+}
+
+fn parse_expr(min_level: i32) -> i32 {
+    let base: i32 = load32(S_SP);
+    let v: i32 = 0;
+    let have: i32 = 0;
+    if at_prefix() == 0 {
+        // a plain operand: with no operator after it there is no frame at all
+        v = operand_start();
+        let o: i32 = binary_op();
+        if o == 0 || load32(TMP + 28) < min_level {
+            return v;
+        }
+        have = 1;
+    }
+    fpushl(E_LEFT, min_level);
+    while load32(S_SP) > base {
+        if have == 0 {
+            v = operand_start();
+            if v != 0 {
+                have = 1;
+            }
+        } else {
+            // v is a finished operand or sub expression, for the frame on top
+            let f: i32 = load32(S_SP) - 32;
+            let kind: i32 = load32(f);
+            if kind == E_LEFT {
+                store32(f + 8, v);
+                let op: i32 = binary_op();
+                let level: i32 = load32(TMP + 28);
+                if op == 0 || level < load32(f + 4) {
+                    store32(S_SP, f);
+                } else {
+                    advance();
+                    if at_prefix() == 0 {
+                        // a plain operand: when no tighter operator follows it, the
+                        // node is made here and the frame stays as it is
+                        let r: i32 = operand_start();
+                        let o2: i32 = binary_op();
+                        if o2 == 0 || load32(TMP + 28) < level + 1 {
+                            let n: i32 = nnew(NK_BINARY);
+                            store32(n + N_A, v);
+                            store32(n + N_B, r);
+                            store32(n + N_C, op);
+                            v = n;
+                        } else {
+                            store32(f, E_RIGHT);
+                            store32(f + 12, op);
+                            let g: i32 = fpushl(E_LEFT, level + 1);
+                            store32(g + 8, r);
+                            v = r;
+                        }
+                    } else {
+                        store32(f, E_RIGHT);
+                        store32(f + 12, op);
+                        fpushl(E_LEFT, level + 1);
+                        have = 0;
+                    }
+                }
+            }
+            if kind == E_RIGHT {
+                let n: i32 = nnew(NK_BINARY);
+                store32(n + N_A, load32(f + 8));
+                store32(n + N_B, v);
+                store32(n + N_C, load32(f + 12));
+                store32(f, E_LEFT);
+                v = n;
+            }
+            if kind == E_UNARY {
+                let n: i32 = nnew(NK_UNARY);
+                store32(n + N_A, v);
+                if load32(f + 4) == P_MINUS {
+                    store32(n + N_C, UN_NEG);
+                } else {
+                    store32(n + N_C, UN_NOT);
+                }
+                store32(S_SP, f);
+                v = n;
+            }
+            if kind == E_PAREN {
+                expect_punct(P_RPAREN, "')'");
+                store32(S_SP, f);
+            }
+            if kind == E_INDEX {
+                expect_punct(P_RBRACK, "']'");
+                let n: i32 = nnew(NK_INDEX);
+                store32(n + N_S, load32(f + 4));
+                store32(n + N_E, load32(f + 8));
+                store32(n + N_A, v);
+                    store32(S_SP, f);
+                v = n;
+            }
+            if kind == E_CAST {
+                expect_punct(P_RPAREN, "')'");
+                let k: i32 = load32(f + 4);
+                let n: i32 = nnew(NK_CAST);
+                store32(n + N_A, v);
+                if k == KW_I32 {
+                    store32(n + N_C, TY_I32);
+                }
+                if k == KW_I64 {
+                    store32(n + N_C, TY_I64);
+                }
+                if k == KW_F64 {
+                    store32(n + N_C, TY_F64);
+                }
+                store32(S_SP, f);
+                v = n;
+            }
+            if kind == E_CALL {
+                if load32(f + 16) == 0 {
+                    store32(f + 12, v);
+                } else {
+                    store32(load32(f + 16) + N_NEXT, v);
+                }
+                store32(f + 16, v);
+                if accept_punct(P_COMMA) {
+                    fpushl(E_LEFT, 0);
+                    have = 0;
+                } else {
+                    expect_punct(P_RPAREN, "')'");
+                    v = call_node(load32(f + 4), load32(f + 8), load32(f + 12));
+                    store32(S_SP, f);
+                }
+            }
+        }
+    }
+    return v;
+}
+
+// remember f as an exported function; _start and memory are taken by the module
+fn note_export(f: i32) {
+    let fs: i32 = load32(f + N_S);
+    let fe: i32 = load32(f + N_E);
+    if lit_eq(fs, fe, "_start") || lit_eq(fs, fe, "memory") {
+        fail(fs, "this name is already an export of the module");
+    }
+    let ne: i32 = load32(S_NEXP);
+    if ne >= EXP_MAX {
+        fail(fs, "too many exports for this compiler");
+    }
+    store32(EXPORTS + ne * 4, f);
+    store32(S_NEXP, ne + 1);
+}
+
+fn parse_program() {
+    let more: i32 = 1;
+    while more {
+        if load32(CUR + T_KIND) == K_EOF {
+            more = 0;
+        } else {
+            let handled: i32 = 0;
+            let exported: i32 = 0;
+            let imported: i32 = 0;
+            if load32(CUR + T_KIND) == K_IDENT {
+                let s: i32 = load32(CUR + T_START);
+                let e: i32 = load32(CUR + T_END);
+                if lit_eq(s, e, "export") {
+                    advance();
+                    exported = 1;
+                }
+                if lit_eq(s, e, "import") {
+                    advance();
+                    imported = 1;
+                }
+                if exported == 0 && imported == 0 && lit_eq(s, e, "const") {
+                    parse_const();
+                    handled = 1;
+                }
+                if exported == 0 && imported == 0 && lit_eq(s, e, "global") {
+                    parse_global();
+                    handled = 1;
+                }
+                if exported == 0 && imported == 0 && lit_eq(s, e, "array") {
+                    parse_array();
+                    handled = 1;
+                }
+                if exported == 0 && imported == 0 && lit_eq(s, e, "struct") {
+                    parse_struct();
+                    handled = 1;
+                }
+                if exported == 0 && imported == 0 && lit_eq(s, e, "static") {
+                    parse_static();
+                    handled = 1;
+                }
+                if exported == 0 && imported == 0 && lit_eq(s, e, "memory") {
+                    parse_memory();
+                    handled = 1;
+                }
+            }
+            if !handled {
+                let f: i32 = parse_fn(imported);
+                if exported {
+                    note_export(f);
+                }
+                let last: i32 = load32(S_LASTFN);
+                if last == 0 {
+                    store32(S_FIRSTFN, f);
+                } else {
+                    store32(last + N_NEXT, f);
+                }
+                store32(S_LASTFN, f);
+            }
+        }
+    }
+    if load32(S_FIRSTFN) == 0 {
+        fail(load32(CUR + T_START), "a program needs at least one function");
+    }
+}

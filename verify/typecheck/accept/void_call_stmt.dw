@@ -1,0 +1,2 @@
+fn p(x: i32) { print(x); }
+fn main(){ p(5); }

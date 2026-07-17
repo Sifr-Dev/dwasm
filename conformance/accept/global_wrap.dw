@@ -1,0 +1,2 @@
+global g: i32 = 2147483647;
+fn main() -> i32 { g = g + 1; print(g); return 0; }

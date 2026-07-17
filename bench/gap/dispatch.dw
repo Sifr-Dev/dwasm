@@ -1,0 +1,32 @@
+memory 70;
+array ops: i32[100000];
+fn main() -> i32 {
+    let i: i32 = 0;
+    while i < 100000 {
+        ops[i] = i % 8;
+        i = i + 1;
+    }
+    let acc: i32 = 0;
+    let r: i32 = 0;
+    while r < 20 {
+        i = 0;
+        while i < 100000 {
+            let op: i32 = ops[i];
+            switch op {
+                case 0 { acc = acc + 1; }
+                case 1 { acc = acc + 2; }
+                case 2 { acc = acc + 3; }
+                case 3 { acc = acc + 4; }
+                case 4 { acc = acc + 5; }
+                case 5 { acc = acc + 6; }
+                case 6 { acc = acc + 7; }
+                case 7 { acc = acc + 8; }
+                else { acc = acc - 1; }
+            }
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    print(acc);
+    return 0;
+}

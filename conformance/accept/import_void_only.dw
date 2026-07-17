@@ -1,0 +1,8 @@
+import fn bump(n: i32);
+import fn tick() -> i32;
+
+fn main() {
+    bump(5);
+    bump(0 - 2);
+    print(tick());
+}

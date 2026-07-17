@@ -1,0 +1,2 @@
+array a: i32[20000];
+fn main() -> i32 { return 0; }

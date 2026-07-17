@@ -1,0 +1,5 @@
+static p: Nope;
+fn main() -> i32 {
+    p.x = 1;
+    return 0;
+}

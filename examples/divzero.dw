@@ -1,0 +1,8 @@
+// A deliberate trap: integer division by zero must abort in both backends.
+fn main() -> i32 {
+    let zero: i32 = 0;
+    print(1);
+    print(10 / zero);
+    print(2);
+    return 0;
+}

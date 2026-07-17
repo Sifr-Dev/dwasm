@@ -1,0 +1,8 @@
+array v: i32[2];
+fn main() -> i32 {
+    let i: i32 = 2;
+    v[0] = 5;
+    v[1] = 6;
+    print(v[i]);
+    return 0;
+}

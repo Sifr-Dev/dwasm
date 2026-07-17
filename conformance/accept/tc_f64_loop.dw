@@ -1,0 +1,21 @@
+// Newton's method for the square root of 2, then a sum of halves.
+fn sqrt_iter(x: f64) -> f64 {
+    let g: f64 = x;
+    let i: i32 = 0;
+    while i < 30 {
+        g = (g + x / g) / 2.0;
+        i = i + 1;
+    }
+    return g;
+}
+fn main() {
+    print(i64(sqrt_iter(2.0) * 1000000000.0));
+    let s: f64 = 0.0;
+    let k: i32 = 0;
+    while k < 10 {
+        s = s + 0.5;
+        k = k + 1;
+    }
+    print(i32(s));
+    print(i32(s >= 5.0) + i32(s > 5.0) * 10 + i32(s <= 5.0) * 100 + i32(s != 5.0) * 1000);
+}

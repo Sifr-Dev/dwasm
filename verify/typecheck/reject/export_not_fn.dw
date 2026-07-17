@@ -1,0 +1,3 @@
+// expect: expected a function declaration
+export let x: i32 = 1;
+fn main() { }

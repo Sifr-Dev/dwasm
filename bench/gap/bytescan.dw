@@ -1,0 +1,26 @@
+// 0.67: the count loop is a literal multiple of sixteen, so it compiles to the i8x16 path
+memory 60;
+array buf: u8[1000000];
+fn main() -> i32 {
+    let i: i32 = 0;
+    while i < 1000000 {
+        buf[i] = (i * 7 + 13) / 3;
+        i = i + 1;
+    }
+    let total: i32 = 0;
+    let r: i32 = 0;
+    while r < 20 {
+        let hits: i32 = 0;
+        i = 0;
+        while i < 1000000 {
+            if buf[i] >= 128 {
+                hits = hits + 1;
+            }
+            i = i + 1;
+        }
+        total = total + hits;
+        r = r + 1;
+    }
+    print(total);
+    return 0;
+}
