@@ -3,16 +3,25 @@
 divergence.
 
 The two compilers are supposed to produce one module for one program. Three kernels break that, all in the
-same direction: the D compiler hoists an array or struct field address out of a loop into a local of its own
-and the Python reference recomputes the address from the index every iteration. The output is the same and
-the reference is the conservative side, but byte identity fails on those shapes and nothing said so.
+same direction: the D compiler hoists a loop-invariant constant element or field address out of a loop into
+a local of its own and the Python reference recomputes the address from the index every iteration. The output
+is the same and both modules are semantically correct; this is a missing optimisation in the reference, not a
+wrong module. The gate pins the difference instead of hiding it:
 
-So this gate pins them. Every kernel in bench/gap must compile in both compilers, both modules must run and
-print the same thing, and the bytes must be identical, except for the kernels in DIVERGE, whose sizes are
-recorded here. A new kernel that starts diverging fails, and so does a recorded one whose size changes, which
-is how a divergence gets noticed instead of being remembered.
+  hotarray.dw     acc[0] in `while i < N { acc[0] = acc[0] + i }`: D hoists &acc[0] = base + (i*0+0)*4,
+                  which its interval proof reduces to base, into a pointer local and adds through it; the
+                  reference writes base + 0 every iteration.
+  pairret_arr.dw  out[0] and out[1] in the accumulation loop: D hoists both constant element addresses
+                  (base + 0 and base + 4) into two pointer locals; the reference recomputes each base + k*4.
+  structs.dw      p.x and p.y in `while i < N { p.x = p.x + 3; p.y = p.y + i64(p.x) }`: D hoists the two
+                  static field addresses (base + 0 and base + 8) into locals; the reference recomputes them.
 
-usage: gapbytes.py
+Every kernel in bench/gap must compile in both compilers, both modules must run and print the same thing, and
+the bytes must be identical, except for the kernels in DIVERGE, whose sizes are recorded here. A new kernel
+that starts diverging fails, and so does a recorded one whose size changes, which is how a divergence gets
+noticed instead of being remembered. Making these byte-identical would mean teaching the Python reference
+the loop-invariant address hoist; until then the D side is the intended code and the reference is the
+conservative one. usage: gapbytes.py
 """
 import glob
 import os
@@ -25,7 +34,9 @@ WASM = os.environ.get("DASM_WASM", "dist/dwc.wasm")
 PYC = [sys.executable, os.environ.get("DASM_PY", "tools/pydwc.py")]
 
 # kernel: (D bytes, reference bytes) at the time this gate was written. Both sizes are asserted, so a change
-# on either side shows up here rather than in a stale note.
+# on either side shows up here rather than in a stale note. The direction is always the same: D hoists a
+# loop-invariant constant element/field address into a pointer local, the reference recomputes it; outputs
+# are identical and both are correct. See the module docstring for the exact address in each kernel.
 DIVERGE = {
     "hotarray.dw": (451, 432),
     "pairret_arr.dw": (584, 545),

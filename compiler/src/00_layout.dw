@@ -180,6 +180,8 @@ const S_CE_RET = 22152;
 const S_CE_RTY = 22160;
 const S_CE_DONE = 22164;
 const S_CE_DEPTH = 22168;
+// 0.68.1: the folded value of an integer literal written with a leading minus
+const S_NEGV = 22172;
 const S_HBEST = 16684;
 const S_HCNT = 16688;
 const NAMEBUF = 56229888;
@@ -279,6 +281,12 @@ const N_TY = 16;
 const N_S = 20;
 const N_E = 24;
 const N_NEXT = 28;
+
+// array entry record: element type, element count, byte offset of the data from the array base.
+// The emitter reads these through arr_ty / arr_len / arr_base rather than spelling the offsets out.
+const ARR_TY = 8;
+const ARR_LEN = 12;
+const ARR_BASE = 16;
 
 // the leaves, the nodes with no children, are the kinds below NK_LEAF_END
 const NK_LEAF_END = 5;
