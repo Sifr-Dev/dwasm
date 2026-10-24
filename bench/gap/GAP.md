@@ -89,3 +89,4 @@ Python reference build and requires the two modules to be byte identical; the be
 What this does not cover: a constant that is written with a unary minus, such as `a[i] * -1.5`, still takes the scalar
 path, because the literal reaches the matcher as a negation node rather than a float literal. The element-wise gate
 records that case as `vector=0` rather than hiding it.
+

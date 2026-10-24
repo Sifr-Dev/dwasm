@@ -828,3 +828,4 @@ The machine is one shared CPU and the short kernels drift between runs: `matmul`
 
 
 Earlier numbers in this file were measured with `wasmtime run` on a `.wasm` file, which compiles the module inside the measurement. That inflated every variant by a different amount and is no longer used; the numbers above and in `bench/gap/GAP.md` are execution only.
+
