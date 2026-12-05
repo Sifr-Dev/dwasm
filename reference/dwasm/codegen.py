@@ -21,6 +21,33 @@ DIGIT_END = 64
 IOVEC_OFFSET = 72
 NWRITTEN_OFFSET = 80
 
+# 0.68.1: a leading minus on a literal is a Unary node, not a literal. The SIMD matchers look for a
+# literal constant, so these two helpers see through exactly one unary minus. A double negation stays a
+# unary node. They mirror lit_int / fold_neg_float in compiler/src/05_emit.dw.
+def int_lit_value(node):
+    if isinstance(node, ast.IntLit):
+        return node.value
+    if isinstance(node, ast.Unary) and node.op == "-" and isinstance(node.value, ast.IntLit):
+        return -node.value.value
+    return None
+
+
+def float_lit(node):
+    if isinstance(node, ast.FloatLit):
+        return node
+    if isinstance(node, ast.Unary) and node.op == "-" and isinstance(node.value, ast.FloatLit):
+        return ast.FloatLit(node.line, node.col, -node.value.value)
+    return None
+
+# 0.68.1: named element sizes, the single definition used by the array and SIMD paths. Mirrors
+# elem_bytes in compiler/src/05_emit.dw.
+ELEM_BYTES = {"i8": 1, "u8": 1, "i32": 4, "i64": 8, "f64": 8}
+
+
+def elem_bytes(ty):
+    return ELEM_BYTES[ty]
+
+
 MEMORY_PAGES = 1
 
 BINOP = {
@@ -1214,10 +1241,12 @@ class FunctionEmitter:
         if not isinstance(ex, ast.Binary) or ex.op != "+":
             return False
         mul, k2 = ex.left, ex.right
-        if not isinstance(mul, ast.Binary) or mul.op != "*" or not isinstance(k2, ast.FloatLit):
+        k2 = float_lit(k2)
+        if not isinstance(mul, ast.Binary) or mul.op != "*" or k2 is None:
             return False
         rd, k1 = mul.left, mul.right
-        if not isinstance(rd, ast.Index) or not isinstance(k1, ast.FloatLit):
+        k1 = float_lit(k1)
+        if not isinstance(rd, ast.Index) or k1 is None:
             return False
         if not isinstance(rd.index, ast.Var) or rd.index.name != name:
             return False
@@ -1240,9 +1269,9 @@ class FunctionEmitter:
         self.iv_used += 2
         dp = sp + 1
         kset = wasm.local_set(kslot) if isinstance(kslot, int) else wasm.global_set(kslot[1])
-        self.emit(wasm.i32_const(sbase + start * 8))
+        self.emit(wasm.i32_const(sbase + start * elem_bytes("f64")))
         self.emit(wasm.local_set(sp))
-        self.emit(wasm.i32_const(dbase + start * 8))
+        self.emit(wasm.i32_const(dbase + start * elem_bytes("f64")))
         self.emit(wasm.local_set(dp))
         self.emit(wasm.f64_const(k1.value))
         self.emit(b"\xfd\x14")                  # f64x2.splat
@@ -1250,7 +1279,7 @@ class FunctionEmitter:
         self.emit(b"\x02\x40")
         self.emit(b"\x03\x40")
         self.emit(wasm.local_get(sp))
-        self.emit(wasm.i32_const(sbase + vend * 8))
+        self.emit(wasm.i32_const(sbase + vend * elem_bytes("f64")))
         self.emit(b"\x4f")                      # i32.ge_u
         self.emit(b"\x0d\x01")                  # br_if 1
         self.emit(wasm.local_get(dp))
@@ -1276,7 +1305,7 @@ class FunctionEmitter:
             self.emit(b"\x02\x40")
             self.emit(b"\x03\x40")
             self.emit(wasm.local_get(sp))
-            self.emit(wasm.i32_const(sbase + n * 8))
+            self.emit(wasm.i32_const(sbase + n * elem_bytes("f64")))
             self.emit(b"\x4f")
             self.emit(b"\x0d\x01")
             self.emit(wasm.local_get(dp))
@@ -1344,7 +1373,8 @@ class FunctionEmitter:
         if not isinstance(mul, ast.Binary) or mul.op != "*":
             return False
         mid, k = mul.left, mul.right
-        if not isinstance(k, ast.FloatLit):
+        k = float_lit(k)
+        if k is None:
             return False
         if not isinstance(lo, ast.Index) or not isinstance(mid, ast.Index) or not isinstance(hi, ast.Index):
             return False
@@ -1373,9 +1403,9 @@ class FunctionEmitter:
         self.iv_used += 2
         dp = sp + 1
         kset = wasm.local_set(kslot) if isinstance(kslot, int) else wasm.global_set(kslot[1])
-        self.emit(wasm.i32_const(sbase + start * 8))
+        self.emit(wasm.i32_const(sbase + start * elem_bytes("f64")))
         self.emit(wasm.local_set(sp))
-        self.emit(wasm.i32_const(dbase + start * 8))
+        self.emit(wasm.i32_const(dbase + start * elem_bytes("f64")))
         self.emit(wasm.local_set(dp))
         self.emit(wasm.f64_const(k.value))
         self.emit(b"\xfd\x14")                  # f64x2.splat
@@ -1383,7 +1413,7 @@ class FunctionEmitter:
         self.emit(b"\x02\x40")
         self.emit(b"\x03\x40")
         self.emit(wasm.local_get(sp))
-        self.emit(wasm.i32_const(sbase + vend * 8))
+        self.emit(wasm.i32_const(sbase + vend * elem_bytes("f64")))
         self.emit(b"\x4f")                      # i32.ge_u
         self.emit(b"\x0d\x01")                  # br_if 1
         self.emit(wasm.local_get(dp))
@@ -1416,7 +1446,7 @@ class FunctionEmitter:
             self.emit(b"\x02\x40")
             self.emit(b"\x03\x40")
             self.emit(wasm.local_get(sp))
-            self.emit(wasm.i32_const(sbase + n * 8))
+            self.emit(wasm.i32_const(sbase + n * elem_bytes("f64")))
             self.emit(b"\x4f")
             self.emit(b"\x0d\x01")
             self.emit(wasm.local_get(dp))
@@ -1452,15 +1482,15 @@ class FunctionEmitter:
         return True
 
     def simd_byte_sum(self, node):
-        """0.67: `while i < N { s = s + a[i]; i = i + 1 }` over a byte array, N a literal multiple of sixteen:
-        v128.load sixteen bytes, the two pairwise widening steps and i32x4.add into a v128 accumulator. A u8 array
-        widens unsigned, an i8 array signed. The four lanes are summed at the end."""
+        """0.67: `while i < N { s = s + a[i]; i = i + 1 }` over a byte array: v128.load sixteen bytes, the two
+        pairwise widening steps and i32x4.add into a v128 accumulator. A u8 array widens unsigned, an i8 array
+        signed. The four lanes are summed at the end. 0.68.1: a scalar tail takes the rest, so any literal N works."""
         cond = node.cond
         if not isinstance(cond, ast.Binary) or cond.op != "<" \
                 or not isinstance(cond.left, ast.Var) or not isinstance(cond.right, ast.IntLit):
             return False
         name, n = cond.left.name, cond.right.value
-        if n < 16 or n > 1073741808 or n % 16 != 0:
+        if n < 1 or n > 1073741808:
             return False
         body = node.body.stmts
         if len(body) != 2:
@@ -1483,8 +1513,10 @@ class FunctionEmitter:
         ty, size, base = self.module.amap[rd.name]
         if ty == "i8":
             wide1, wide2 = b"\xfd\x7c", b"\xfd\x7e"   # extadd_pairwise signed
+            sload = b"\x2c\x00\x00"                    # i32.load8_s
         elif ty == "u8":
             wide1, wide2 = b"\xfd\x7d", b"\xfd\x7f"   # extadd_pairwise unsigned
+            sload = b"\x2d\x00\x00"                    # i32.load8_u
         else:
             return False
         if n > size:
@@ -1495,6 +1527,7 @@ class FunctionEmitter:
         start = entry.value
         if start < 0 or start > n:
             return False
+        vend = start + ((n - start) // 16) * 16
         _, kslot = self.resolve(name)
         _, sslot = self.resolve(acc.name)
         vec = self.param_count + 5 + iv_count_lets(self.fn.body.stmts)
@@ -1511,7 +1544,7 @@ class FunctionEmitter:
         self.emit(b"\x02\x40")
         self.emit(b"\x03\x40")
         self.emit(wasm.local_get(ptr))
-        self.emit(wasm.i32_const(base + n))
+        self.emit(wasm.i32_const(base + vend))
         self.emit(b"\x4f")
         self.emit(b"\x0d\x01")
         self.emit(wasm.local_get(vec))
@@ -1533,6 +1566,25 @@ class FunctionEmitter:
             self.emit(b"\xfd\x1b" + bytes([lane]))
             self.emit(b"\x6a")
         self.emit(sset)
+        if vend != n:
+            # 0.68.1: the scalar tail takes the rest, so any literal N takes the vector path
+            self.emit(b"\x02\x40")              # block
+            self.emit(b"\x03\x40")              # loop
+            self.emit(wasm.local_get(ptr))
+            self.emit(wasm.i32_const(base + n))
+            self.emit(b"\x4f")                  # i32.ge_u
+            self.emit(b"\x0d\x01")              # br_if 1
+            self.emit(sget)
+            self.emit(wasm.local_get(ptr))
+            self.emit(sload)
+            self.emit(b"\x6a")                  # i32.add
+            self.emit(sset)
+            self.emit(wasm.local_get(ptr))
+            self.emit(wasm.i32_const(1))
+            self.emit(b"\x6a")                  # i32.add
+            self.emit(wasm.local_set(ptr))
+            self.emit(b"\x0c\x00")              # br 0
+            self.emit(b"\x0b\x0b")              # end, end
         self.emit(wasm.i32_const(n))
         self.emit(kset)
         self.lits.clear()
@@ -1567,7 +1619,8 @@ class FunctionEmitter:
         if not isinstance(bc, ast.Binary) or bc.op != ">=":
             return False
         ix, kk = bc.left, bc.right
-        if not isinstance(ix, ast.Index) or not isinstance(kk, ast.IntLit):
+        kv = int_lit_value(kk)
+        if not isinstance(ix, ast.Index) or kv is None:
             return False
         if not isinstance(ix.index, ast.Var) or ix.index.name != name:
             return False
@@ -1575,12 +1628,12 @@ class FunctionEmitter:
         if ty == "i8":
             cmpop = b"\xfd\x2b"            # i8x16.ge_s
             sload, scmp = b"\x2c\x00\x00", b"\x4e"   # i32.load8_s, i32.ge_s
-            if kk.value < -128 or kk.value > 127:
+            if kv < -128 or kv > 127:
                 return False
         elif ty == "u8":
             cmpop = b"\xfd\x2c"            # i8x16.ge_u
             sload, scmp = b"\x2d\x00\x00", b"\x4f"   # i32.load8_u, i32.ge_u
-            if kk.value < 0 or kk.value > 255:
+            if kv < 0 or kv > 255:
                 return False
         else:
             return False
@@ -1625,7 +1678,7 @@ class FunctionEmitter:
         self.emit(wasm.local_get(vec))
         self.emit(wasm.local_get(ptr))
         self.emit(b"\xfd\x00\x00\x00")          # v128.load align=0 offset=0
-        self.emit(wasm.i32_const(kk.value))
+        self.emit(wasm.i32_const(kv))
         self.emit(b"\xfd\x0f")                  # i8x16.splat
         self.emit(cmpop)                        # i8x16.ge_s or ge_u
         self.emit(b"\xfd\x0c" + b"\x01" * 16)   # v128.const i8x16 1 ... 1
@@ -1656,7 +1709,7 @@ class FunctionEmitter:
             self.emit(hget)
             self.emit(wasm.local_get(ptr))
             self.emit(sload)
-            self.emit(wasm.i32_const(kk.value))
+            self.emit(wasm.i32_const(kv))
             self.emit(scmp)
             self.emit(b"\x6a")                  # i32.add
             self.emit(hset)
@@ -1726,12 +1779,12 @@ class FunctionEmitter:
         sget = wasm.local_get(sslot) if isinstance(sslot, int) else wasm.global_get(sslot[1])
         self.emit(b"\xfd\x0c" + b"\x00" * 16)   # v128.const i32x4 0 0 0 0
         self.emit(wasm.local_set(vec))
-        self.emit(wasm.i32_const(base + start * 4))
+        self.emit(wasm.i32_const(base + start * elem_bytes("i32")))
         self.emit(wasm.local_set(ptr))
         self.emit(b"\x02\x40")                  # block
         self.emit(b"\x03\x40")                  # loop
         self.emit(wasm.local_get(ptr))
-        self.emit(wasm.i32_const(base + n * 4))
+        self.emit(wasm.i32_const(base + n * elem_bytes("i32")))
         self.emit(b"\x4f")                      # i32.ge_u
         self.emit(b"\x0d\x01")                  # br_if 1
         self.emit(wasm.local_get(vec))
