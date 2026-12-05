@@ -1,0 +1,4 @@
+array a: i32[4];
+global n: i32 = 0;
+fn push(v: i32) { a[n] = v; n = n + 1; }
+fn main() -> i32 { push(3); push(4); push(5); print(n); print(a[0] * 100 + a[1] * 10 + a[2]); return 0; }

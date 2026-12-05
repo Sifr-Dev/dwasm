@@ -1,0 +1,13 @@
+fn area(w: f64, h: f64) -> f64 { return w * h; }
+fn avg(a: f64, b: f64) -> f64 { return (a + b) / 2.0; }
+fn main() -> i32 {
+    let r: f64 = area(3.5, 2.0);
+    print(i32(r));
+    print(i32(avg(10.0, 5.0) * 10.0));
+    let n: f64 = -2.75;
+    print(i32(n * 4.0));
+    print(i32(-n * 4.0));
+    print(i32(0.1 + 0.2 < 0.30000000000000004));
+    print(i32(0.1 + 0.2 == 0.30000000000000004));
+    return 0;
+}

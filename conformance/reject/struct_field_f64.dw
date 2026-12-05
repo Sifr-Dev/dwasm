@@ -1,0 +1,2 @@
+struct P { a: f64 }
+fn main() {}

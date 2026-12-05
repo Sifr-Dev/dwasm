@@ -1,0 +1,3 @@
+// expect: a float literal is f64, not the expected integer type
+memory 1;
+fn main() { store32(0, 1.5); }

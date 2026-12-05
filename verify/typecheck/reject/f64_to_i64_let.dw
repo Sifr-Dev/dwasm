@@ -1,0 +1,2 @@
+// expect: a float literal is f64, not the expected integer type
+fn main() { let a: i64 = 2.0; print(a); }

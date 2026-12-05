@@ -1,0 +1,3 @@
+memory 2;
+array big: i32[30000];
+fn main() -> i32 { big[29999] = 77; big[0] = 1; print(big[29999]); print(big[0]); return 0; }

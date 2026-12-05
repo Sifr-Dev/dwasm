@@ -1,0 +1,7 @@
+// line
+fn /* block */ main() -> i32 {
+	/* multi
+line */ print(1); // tail
+
+  return 0;
+}

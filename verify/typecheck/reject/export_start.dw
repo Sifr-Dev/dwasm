@@ -1,0 +1,3 @@
+// expect: this name is already an export of the module
+export fn _start() { }
+fn main() { }

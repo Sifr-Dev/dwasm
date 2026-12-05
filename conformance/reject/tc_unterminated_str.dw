@@ -1,0 +1,2 @@
+// expect: unterminated string
+fn main(){ write_out("abc, 1); }

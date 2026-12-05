@@ -1,0 +1,2 @@
+// expect: takes no parameters
+fn main(a: i32){ }

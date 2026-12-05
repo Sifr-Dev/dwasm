@@ -1,0 +1,7 @@
+struct P { a: i32, b: i64, c: i32 }
+static p: P;
+fn main() {
+    print(p.a);
+    print(p.b);
+    print(p.c);
+}

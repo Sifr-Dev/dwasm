@@ -1,0 +1,2 @@
+array a: i32[2];
+fn main() -> i32 { let s: i32 = "hi"; a[0] = 5; a[1] = 6; print(load8(s)); print(load8(s + 1)); print(a[0] + a[1]); return 0; }

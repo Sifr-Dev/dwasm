@@ -1,0 +1,1 @@
+memory 2; fn main() -> i32 { store32(100000, 7); print(load32(100000)); store32(131068, 9); print(load32(131068)); return 0; }

@@ -1,0 +1,55 @@
+diff --git a/compiler/src/05_emit.dw b/compiler/src/05_emit.dw
+index a3327a3..9af12b4 100644
+--- a/compiler/src/05_emit.dw
++++ b/compiler/src/05_emit.dw
+@@ -431,6 +431,29 @@ fn em_expr(id: i32) {
+         em_leaf(id);
+         return;
+     }
++    if k == NK_BINARY {
++        let io: i32 = load32(id + N_C);
++        let il: i32 = load32(id + N_A);
++        let ir: i32 = load32(id + N_B);
++        let ity: i32 = load32(il + N_TY);
++        if (ity == TY_I32 || ity == TY_I64) && io >= OP_ADD && io <= OP_DIV {
++            // identities that cannot trap and have no effect: x + 0, 0 + x, x - 0, x * 1, 1 * x, x / 1
++            if cf(ir, 0) == 1 {
++                let c: i64 = load64(CF_VAL);
++                if ((io == OP_ADD || io == OP_SUB) && c == 0) || ((io == OP_MUL || io == OP_DIV) && c == 1) {
++                    em_expr(il);
++                    return;
++                }
++            }
++            if cf(il, 0) == 1 {
++                let c2: i64 = load64(CF_VAL);
++                if (io == OP_ADD && c2 == 0) || (io == OP_MUL && c2 == 1) {
++                    em_expr(ir);
++                    return;
++                }
++            }
++        }
++    }
+     if k == NK_INDEX {
+         tpush(ET_ALOAD, id);
+         tpush(ET_EXPR, load32(id + N_A));
+diff --git a/reference/dwasm/codegen.py b/reference/dwasm/codegen.py
+index 9b4501d..1b168e4 100644
+--- a/reference/dwasm/codegen.py
++++ b/reference/dwasm/codegen.py
+@@ -242,6 +242,16 @@ class FunctionEmitter:
+             if v is not None:
+                 self.emit(wasm.i32_const(v) if node.ty == "i32" else wasm.i64_const(v))
+                 return
++        if isinstance(node, ast.Binary) and node.left.ty in ("i32", "i64") and node.op in ("+", "-", "*", "/"):
++            # identities that cannot trap and have no effect, as in em_expr in compiler/src/05_emit.dw
++            c = self.fold(node.right)
++            if c is not None and ((node.op in ("+", "-") and c == 0) or (node.op in ("*", "/") and c == 1)):
++                self.expr(node.left)
++                return
++            c = self.fold(node.left)
++            if c is not None and ((node.op == "+" and c == 0) or (node.op == "*" and c == 1)):
++                self.expr(node.right)
++                return
+         if isinstance(node, ast.IntLit):
+             self.emit(wasm.i32_const(node.value) if node.ty == "i32" else wasm.i64_const(node.value))
+         elif isinstance(node, ast.FloatLit):

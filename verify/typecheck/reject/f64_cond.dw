@@ -1,0 +1,2 @@
+// expect: must be i32
+fn main() { let a: f64 = 1.5; if a { print(1); } }

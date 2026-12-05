@@ -1,0 +1,2 @@
+// expect: wrong number of arguments
+fn main(){ store8(1); }

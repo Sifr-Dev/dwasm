@@ -1,0 +1,27 @@
+memory 300;
+array a: f64[1000000];
+array b: f64[1000000];
+fn main() -> i32 {
+    let i: i32 = 0;
+    while i < 1000000 {
+        a[i] = f64(i) * 0.5;
+        i = i + 1;
+    }
+    let r: i32 = 0;
+    while r < 10 {
+        i = 1;
+        while i < 999999 {
+            b[i] = a[i - 1] + a[i] * 2.0 + a[i + 1];
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    let t: f64 = 0.0;
+    i = 0;
+    while i < 1000000 {
+        t = t + b[i];
+        i = i + 1;
+    }
+    print(i32(t / 1000.0));
+    return 0;
+}

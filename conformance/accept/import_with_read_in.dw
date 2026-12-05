@@ -1,0 +1,7 @@
+import fn inc(x: i32) -> i32;
+
+fn main() {
+    let a: i32 = read_in(1024, 4);
+    print(a);
+    print(inc(a));
+}

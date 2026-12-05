@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>dwasm in the browser</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; background: #fafafa; color: #111; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; }
+  textarea { width: 100%; height: 300px; font: 14px/1.4 ui-monospace, monospace; box-sizing: border-box; padding: 8px; tab-size: 4; }
+  pre { background: #fff; border: 1px solid #ccc; padding: 8px; margin: 8px 0; min-height: 3em; white-space: pre-wrap; font: 14px/1.4 ui-monospace, monospace; }
+  .err { border-color: #b00; color: #800; }
+  .stat { color: #555; font-size: 13px; }
+</style>
+<main>
+  <h1>dwasm</h1>
+  <p>The compiler is a 20 KB WebAssembly module written in D. It runs here, in the page, with no server and no other dependency. Edit the program: it compiles as you type.</p>
+  <textarea id="src" spellcheck="false">fn hyp(a: f64, b: f64) -> f64 {
+    let x: f64 = a * a + b * b;
+    let g: f64 = x;
+    let i: i32 = 0;
+    while i &lt; 30 { g = (g + x / g) / 2.0; i = i + 1; }
+    return g;
+}
+fn main() -> i32 {
+    print(i64(hyp(3.0, 4.0) * 1000.0));
+    return 0;
+}</textarea>
+  <div class="stat" id="stat">loading compiler...</div>
+  <pre id="diag"></pre>
+  <div>sha256 of the source (UTF-8): <code id="hsrc"></code></div>
+  <div>sha256 of the compiled module: <code id="hout"></code></div>
+  <div>sha256 of dwc.wasm, the compiler running this page: <code id="hcomp"></code></div>
+  <div>sha256 of wv.wasm, the validator (written in D, compiled by dwc): <code id="hwv"></code></div>
+  <div class="stat">Run the same source through <code>wasmtime run dist/dwc.wasm &lt; file.dw | sha256sum</code> or Node (docs/VERIFY.md) and the module hash must match. The hash is computed by your browser's SubtleCrypto, so it is only as trustworthy as the browser.</div>
+  <div id="valid" class="stat">validator: loading</div>
+  <div class="stat" id="bench"></div>
+  <div>Output of the compiled program:</div>
+  <pre id="out"></pre>
+</main>
+<script type="module">
+  import { loadCompiler } from "./dwasm.js";
+  const src = document.getElementById("src"), diag = document.getElementById("diag"),
+        out = document.getElementById("out"), stat = document.getElementById("stat");
+  src.value = src.value.replace(/&lt;/g, "<");
+  const hex = async (u8) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", u8))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const c = await loadCompiler("dwc.wasm");
+  const wv = await loadCompiler("wv.wasm");
+  document.getElementById("hwv").textContent = await hex(new Uint8Array(await (await fetch("wv.wasm")).arrayBuffer()));
+  document.getElementById("hcomp").textContent = await hex(new Uint8Array(await (await fetch("dwc.wasm")).arrayBuffer()));
+  async function go() {
+    const t = performance.now();
+    const r = c.compile(src.value);
+    const ms = performance.now() - t;
+    if (!r.ok) {
+      diag.className = "err"; diag.textContent = r.message; out.textContent = "";
+      stat.textContent = "error after " + ms.toFixed(2) + " ms";
+      document.title = "error";
+      return;
+    }
+    document.getElementById("hsrc").textContent = await hex(new TextEncoder().encode(src.value));
+    document.getElementById("hout").textContent = await hex(r.wasm);
+    diag.className = ""; diag.textContent = "ok: " + r.wasm.length + " bytes of wasm";
+    stat.textContent = "compiled in " + ms.toFixed(2) + " ms";
+    const tv = performance.now();
+    const v = wv.compile(r.wasm);
+    document.getElementById("valid").textContent = (v.ok ? "validated by wv, a validator written in D and run here: ok" : "REJECTED by wv: " + v.message.trim()) + " (" + (performance.now() - tv).toFixed(2) + " ms)";
+    if (!v.ok) { out.textContent = "not run: the module did not validate"; document.title = "invalid"; return; }
+    const run = await c.run(r.wasm);
+    out.textContent = run.stdout + (run.trap ? "[trap: " + run.trap + "]" : "");
+    document.title = "ok";
+  }
+  src.addEventListener("input", go);
+  await go();
+  if (location.hash === "#bench") {
+    const t = [];
+    const r0 = c.compile(src.value);
+    for (let i = 0; i < 101; i++) { const a = performance.now(); c.compile(src.value); t.push(performance.now() - a); }
+    const tb = performance.now(); for (let i = 0; i < 101; i++) c.compile(src.value); const batch = (performance.now() - tb) / 101;
+    t.sort((a, b) => a - b);
+    const tw = performance.now(); for (let i = 0; i < 101; i++) wv.compile(r0.wasm); const vms = (performance.now() - tw) / 101;
+    document.getElementById("bench").textContent = "validate: mean " + vms.toFixed(3) + " ms per module of " + r0.wasm.length + " bytes (batch of 101). bench: mean " + batch.toFixed(3) + " ms per compile over a timed batch of 101; per-call median " + t[50].toFixed(3) + " ms, p90 " + t[90].toFixed(3) + " ms (the timer is rounded to 0.1 ms) for the text above (" + src.value.length + " chars), " + navigator.userAgent.match(/Chrome\/[\d.]+/);
+  }
+  if (location.hash === "#bench") fetch("/report", { method: "POST", body: document.getElementById("bench").textContent });
+  window.dwasmReady = true;
+</script>

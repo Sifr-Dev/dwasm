@@ -1,0 +1,1 @@
+fn main() -> i32 { store32(65532, 5); print(load32(65532)); return 0; }

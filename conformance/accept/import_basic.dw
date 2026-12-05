@@ -1,0 +1,16 @@
+import fn inc(x: i32) -> i32;
+import fn mul64(a: i64, b: i64) -> i64;
+import fn half(x: f64) -> f64;
+import fn mix(a: i32, b: i64, c: f64) -> f64;
+import fn tick() -> i32;
+import fn bump(n: i32);
+
+fn main() {
+    print(inc(41));
+    print(mul64(3000000000, 4000000000));
+    print(i32(half(5.0) * 10.0));
+    print(i32(mix(1, 2, 0.25) * 100.0));
+    bump(10);
+    print(tick());
+    print(tick());
+}

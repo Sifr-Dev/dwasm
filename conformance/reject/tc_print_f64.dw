@@ -1,0 +1,2 @@
+// expect: print takes i32 or i64
+fn main(){ print(1.5); }

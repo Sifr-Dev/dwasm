@@ -1,0 +1,2 @@
+// expect: cannot apply % to f64
+fn main() { let a: f64 = 5.5; print(i32(a % 2.0)); }

@@ -1,0 +1,2 @@
+array a: i32[5];
+fn main() -> i32 { print(7); print(a[0 - 1]); print(8); return 0; }

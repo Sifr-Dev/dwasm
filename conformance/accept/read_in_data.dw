@@ -1,0 +1,1 @@
+fn main() -> i32 { let n: i32 = read_in(1000, 16); print(n); print(load8(1000)); print(load8(1002)); return 0; }

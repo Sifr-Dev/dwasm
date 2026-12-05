@@ -1,0 +1,2 @@
+fn main() -> i32 { later = later + 1; print(later); return 0; }
+global later: i32 = 41;

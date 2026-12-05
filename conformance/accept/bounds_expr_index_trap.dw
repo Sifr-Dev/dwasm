@@ -1,0 +1,11 @@
+array a: i32[3];
+fn main() -> i32 {
+    a[0] = 5;
+    let i: i32 = 1;
+    a[i + 1] = 7;
+    print(a[0]);
+    print(a[i + 1]);
+    print(a[i * 3 - 1]);
+    print(a[i + 2]);
+    return 0;
+}

@@ -1,0 +1,5 @@
+fn main() {
+    let a: i32 = -7; let b: i64 = -9223372036854775807 - 1; let m: i32 = -2147483647 - 1;
+    print(a / 2); print(a % 2); print(a / 4); print(a % 4); print(b / 2); print(b % 2); print(b / 1024); print(b % 1024);
+    print(m / 2); print(m % 2); print(m / 1073741824); print(m % 1073741824); print(a % 8); print(a / 8);
+}

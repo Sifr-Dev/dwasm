@@ -1,0 +1,163 @@
+diff --git a/compiler/src/05_emit.dw b/compiler/src/05_emit.dw
+index a41bbf9..884b87e 100644
+--- a/compiler/src/05_emit.dw
++++ b/compiler/src/05_emit.dw
+@@ -156,6 +156,10 @@ const ET_INTR = 11;
+ const ET_ALOAD = 12;
+ const ET_ASTORE = 13;
+ const ET_AADDR = 14;
++// 0.28: local.tee and local.get of the temporary local, so a strength reduction can read an expression twice
++const ET_TEE = 15;
++const ET_TGET = 16;
++const ET_I64 = 17;
+ 
+ fn tpush(code: i32, arg: i32) {
+     let p: i32 = load32(S_SP);
+@@ -438,6 +442,10 @@ fn cst(ty: i32, v: i32) {
+     }
+ }
+ 
++// 0.28: the dividend may be any expression. It is evaluated once and kept in the temporary
++// local (local.tee), and the repeats read it back (local.get), so `(a + b) / 2` is reduced too.
++// The dividend is read twice for a division and three times for a remainder, and the tasks are
++// pushed last first, so the stack pops in output order.
+ fn em_pow2(o: i32, left: i32, k: i32) {
+     let ty: i32 = load32(left + N_TY);
+     let bits: i32 = 32;
+@@ -446,6 +454,7 @@ fn em_pow2(o: i32, left: i32, k: i32) {
+     let shru: i32 = 118;
+     let add: i32 = 106;
+     let sub: i32 = 107;
++    let ctask: i32 = ET_I32;
+     if ty == TY_I64 {
+         bits = 64;
+         shl = 134;
+@@ -453,24 +462,37 @@ fn em_pow2(o: i32, left: i32, k: i32) {
+         shru = 136;
+         add = 124;
+         sub = 125;
++        ctask = ET_I64;
+     }
++    let isvar: i32 = load32(left) == NK_VAR;
++    // the remainder's tail is written last, so it is pushed first
+     if o == OP_REM {
+-        em_leaf(left);
+-    }
+-    em_leaf(left);
+-    em_leaf(left);
+-    cst(ty, bits - 1);
+-    op(shrs);
+-    cst(ty, bits - k);
+-    op(shru);
+-    op(add);
+-    cst(ty, k);
+-    op(shrs);
+-    if o == OP_REM {
+-        cst(ty, k);
+-        op(shl);
+-        op(sub);
++        tpush(ET_OP, sub);
++        tpush(ET_OP, shl);
++        tpush(ctask, k);
++    }
++    tpush(ET_OP, shrs);
++    tpush(ctask, k);
++    tpush(ET_OP, add);
++    tpush(ET_OP, shru);
++    tpush(ctask, bits - k);
++    tpush(ET_OP, shrs);
++    tpush(ctask, bits - 1);
++    if isvar != 0 {
++        tpush(ET_EXPR, left);
++        tpush(ET_EXPR, left);
++        if o == OP_REM {
++            tpush(ET_EXPR, left);
++        }
++    } else {
++        tpush(ET_TGET, 0);
++        if o == OP_REM {
++            tpush(ET_TGET, 0);
++        }
++        tpush(ET_TEE, 0);
++        tpush(ET_EXPR, left);
+     }
++    return;
+ }
+ 
+ fn em_expr(id: i32) {
+@@ -492,7 +514,7 @@ fn em_expr(id: i32) {
+     if k == NK_BINARY {
+         let po: i32 = load32(id + N_C);
+         let pl: i32 = load32(id + N_A);
+-        if (po == OP_DIV || po == OP_REM) && load32(pl) == NK_VAR {
++        if (po == OP_DIV || po == OP_REM) && load32(pl) >= NK_LEAF_END {
+             let pty: i32 = load32(pl + N_TY);
+             if pty == TY_I32 || pty == TY_I64 {
+                 if cf(load32(id + N_B), 0) == 1 {
+@@ -696,6 +718,15 @@ fn arr_address(id: i32) {
+ 
+ // one task off the stack
+ fn em_step(code: i32, a: i32) {
++    if code == ET_TEE {
++        op(34);
++        uleb(B_BODY, load32(S_TMP));
++        return;
++    }
++    if code == ET_TGET {
++        local_get(load32(S_TMP));
++        return;
++    }
+     if code == ET_ALOAD {
+         arr_address(a);
+         if load32(load32(a + N_C) + 8) == TY_I32 {
+@@ -762,6 +793,10 @@ fn em_step(code: i32, a: i32) {
+         i32_const(a);
+         return;
+     }
++    if code == ET_I64 {
++        i64_const(i64(a));
++        return;
++    }
+     if code == ET_ULEB {
+         uleb(B_BODY, a);
+         return;
+diff --git a/reference/dwasm/codegen.py b/reference/dwasm/codegen.py
+index a6137b3..571af12 100644
+--- a/reference/dwasm/codegen.py
++++ b/reference/dwasm/codegen.py
+@@ -287,8 +287,11 @@ class FunctionEmitter:
+             if v is not None:
+                 self.emit(wasm.i32_const(v) if node.ty == "i32" else wasm.i64_const(v))
+                 return
+-        if isinstance(node, ast.Binary) and node.op in ("/", "%") and isinstance(node.left, ast.Var) and node.left.ty in ("i32", "i64"):
+-            # strength reduction (0.24), as em_pow2 in compiler/src/05_emit.dw: signed x / 2^k and x % 2^k with shifts
++        if (isinstance(node, ast.Binary) and node.op in ("/", "%") and node.left.ty in ("i32", "i64")
++                and not isinstance(node.left, (ast.IntLit, ast.FloatLit, ast.BoolLit))):
++            # strength reduction (0.24; any dividend from 0.28), as em_pow2 in compiler/src/05_emit.dw: signed x / 2^k and
++            # x % 2^k with shifts. A variable is read directly; any other dividend is evaluated once into the temporary
++            # local (local.tee) and read back from it, so `(a + b) / 2` is reduced too.
+             c = self.fold(node.right)
+             bits = 32 if node.left.ty == "i32" else 64
+             if c is not None and c >= 2 and c & (c - 1) == 0 and c.bit_length() - 1 < bits - 1:
+@@ -296,9 +299,19 @@ class FunctionEmitter:
+                 ty = node.left.ty
+                 cst = (lambda v: wasm.i32_const(v)) if ty == "i32" else (lambda v: wasm.i64_const(v))
+                 shl, shrs, shru, add, sub = (0x74, 0x75, 0x76, 0x6A, 0x6B) if ty == "i32" else (0x86, 0x87, 0x88, 0x7C, 0x7D)
+-                if node.op == "%":
++                # the dividend is read twice for a division and three times for a remainder
++                isvar = isinstance(node.left, ast.Var) or not FOLD  # no temporary local without FOLD
++                self.expr(node.left)
++                if isvar:
+                     self.expr(node.left)
+-                self.expr(node.left); self.expr(node.left)
++                else:
++                    self.emit(b"\x22" + wasm.uleb(self.param_count))  # local.tee, the temporary
++                    self.emit(wasm.local_get(self.param_count))
++                if node.op == "%":
++                    if isvar:
++                        self.expr(node.left)
++                    else:
++                        self.emit(wasm.local_get(self.param_count))
+                 self.emit(cst(bits - 1)); self.emit(bytes([shrs])); self.emit(cst(bits - k)); self.emit(bytes([shru])); self.emit(bytes([add]))
+                 self.emit(cst(k)); self.emit(bytes([shrs]))
+                 if node.op == "%":

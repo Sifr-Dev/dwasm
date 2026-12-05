@@ -1,0 +1,3 @@
+// expect: built-in
+fn load8() { }
+fn main(){ }

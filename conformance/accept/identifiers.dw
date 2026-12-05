@@ -1,0 +1,1 @@
+fn iffy(fnx: i32) -> i32 { let _a1: i32 = fnx + 1; return _a1; } fn main() -> i32 { print(iffy(1)); return 0; }

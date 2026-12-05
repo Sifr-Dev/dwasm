@@ -1,0 +1,10 @@
+import fn inc(x: i32) -> i32;
+
+export fn up(x: i32) -> i32 {
+    return inc(x);
+}
+
+fn main() {
+    print("hi");
+    print(up(9));
+}

@@ -1,0 +1,1 @@
+fn first(n: i32) -> i32 { let i: i32 = 0; while i < 100 { if i * i > n { return i; } i = i + 1; } return 0 - 1; } fn main() -> i32 { print(first(50)); print(first(100000)); return 0; }

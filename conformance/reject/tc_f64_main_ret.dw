@@ -1,0 +1,2 @@
+// expect: main returns i32 or nothing
+fn main() -> f64 { return 1.5; }

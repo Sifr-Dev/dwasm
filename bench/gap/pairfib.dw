@@ -1,0 +1,14 @@
+memory 70;
+fn fib2(n: i32) -> i32, i32 {
+    if n < 2 {
+        return n, n + 1;
+    }
+    let a, b = fib2(n - 1);
+    return b, a + b;
+}
+fn main() -> i32 {
+    let x, y = fib2(24);
+    print(x);
+    print(y);
+    return 0;
+}

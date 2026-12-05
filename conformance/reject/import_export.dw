@@ -1,0 +1,2 @@
+export import fn f();
+fn main() {}

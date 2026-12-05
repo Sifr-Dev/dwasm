@@ -1,0 +1,1 @@
+fn main() -> i32 { print(read_in(1000, 16)); return 0; }

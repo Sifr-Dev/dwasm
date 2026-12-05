@@ -1,0 +1,22 @@
+// Trial division, with a flag variable instead of a break statement.
+fn main() -> i32 {
+    let n: i32 = 2;
+    let found: i32 = 0;
+    while n < 60 {
+        let d: i32 = 2;
+        let composite: i32 = 0;
+        while d * d <= n && composite == 0 {
+            if n % d == 0 {
+                composite = 1;
+            }
+            d = d + 1;
+        }
+        if composite == 0 {
+            print(n);
+            found = found + 1;
+        }
+        n = n + 1;
+    }
+    print(found);
+    return 0;
+}

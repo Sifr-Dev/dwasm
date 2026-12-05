@@ -1,0 +1,11 @@
+memory 70;
+array acc: i32[1];
+fn main() -> i32 {
+    let i: i32 = 0;
+    while i < 2000000 {
+        acc[0] = acc[0] + i;
+        i = i + 1;
+    }
+    print(acc[0]);
+    return 0;
+}

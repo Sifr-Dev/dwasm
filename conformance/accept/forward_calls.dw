@@ -1,0 +1,1 @@
+fn even(n: i32) -> i32 { if n == 0 { return 1; } return odd(n - 1); } fn odd(n: i32) -> i32 { if n == 0 { return 0; } return even(n - 1); } fn main() -> i32 { print(even(10)); print(odd(7)); print(even(7)); return 0; }

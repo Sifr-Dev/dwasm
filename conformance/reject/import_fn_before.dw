@@ -1,0 +1,3 @@
+fn f() {}
+import fn f();
+fn main() {}

@@ -1,0 +1,1 @@
+fn main() -> i32 { let p: i32 = "a\n\x41\0z\\\"\t\r"; print(load8(p)); print(load8(p + 1)); print(load8(p + 2)); print(load8(p + 3)); print(load8(p + 4)); print(load8(p + 5)); print(load8(p + 6)); print(load8(p + 7)); print(load8(p + 8)); print(load8(p + 9)); return 0; }

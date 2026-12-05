@@ -1,0 +1,1 @@
+fn main() -> i32 { let a: f64 = 1.5; print(i32(a * a * 4.0)); let q: i64 = 9007199254740993; print(i64(f64(q))); return 0; }

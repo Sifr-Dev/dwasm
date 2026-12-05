@@ -1,0 +1,2 @@
+export struct P { a: i32 }
+fn main() {}

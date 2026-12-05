@@ -1,0 +1,10 @@
+fn main() {
+    print(inc(1));
+    print(twice(4));
+}
+
+fn twice(x: i32) -> i32 {
+    return inc(inc(x));
+}
+
+import fn inc(x: i32) -> i32;

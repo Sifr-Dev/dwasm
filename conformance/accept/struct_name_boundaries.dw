@@ -1,0 +1,12 @@
+struct S { bc: i32 }
+struct T { c: i32 }
+struct s { s: i32 }
+static a: S;
+static ab: T;
+static s: s;
+fn main() {
+    a.bc = 1;
+    ab.c = 2;
+    s.s = 3;
+    print(a.bc * 100 + ab.c * 10 + s.s);
+}

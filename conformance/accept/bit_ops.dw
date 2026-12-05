@@ -1,0 +1,1 @@
+fn main() -> i32 { print(band(12, 10)); print(bor(12, 10)); print(bxor(12, 10)); print(shl(1, 31)); print(shl(1, 33)); print(shru(0 - 1, 28)); print(shru(0 - 8, 1)); return 0; }

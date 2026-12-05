@@ -1,0 +1,3 @@
+// expect: arithmetic needs operands of one type
+fn g() { }
+fn main(){ print(g() + 1); }

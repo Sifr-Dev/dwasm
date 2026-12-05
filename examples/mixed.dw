@@ -1,0 +1,18 @@
+// Every conversion pair, and a void function used as a statement.
+fn announce(x: i32) {
+    print(x);
+    print(x * 2);
+}
+
+fn main() -> i32 {
+    let small: i32 = 41;
+    let wide: i64 = i64(small) + 1000000000000;
+    print(i64(small));
+    print(wide);
+    print(i32(wide));
+    let half: f64 = f64(small) / 2.0;
+    print(i32(half));
+    print(i64(half));
+    announce(small);
+    return 0;
+}

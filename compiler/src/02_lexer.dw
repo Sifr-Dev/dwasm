@@ -1,0 +1,222 @@
+// -------------------------------------------------------------------- lexer
+// The source buffer is followed by zero bytes, so reading one or two bytes past
+// its end is safe and sees a byte that no token can start with.
+
+fn kw_of(s: i32, e: i32) -> i32 {
+    let n: i32 = e - s;
+    if n < 2 || n > 6 {
+        return 0;
+    }
+    let c: i32 = load8(s);
+    if c == 102 {
+        if n == 2 && load8(s + 1) == 110 { return KW_FN; }
+        if n == 3 && same(s, "f64", 3) { return KW_F64; }
+        if n == 5 && same(s, "false", 5) { return KW_FALSE; }
+        return 0;
+    }
+    if c == 108 {
+        if n == 3 && same(s, "let", 3) { return KW_LET; }
+        return 0;
+    }
+    if c == 105 {
+        if n == 2 && load8(s + 1) == 102 { return KW_IF; }
+        if n == 3 && same(s, "i32", 3) { return KW_I32; }
+        if n == 3 && same(s, "i64", 3) { return KW_I64; }
+        return 0;
+    }
+    if c == 101 {
+        if n == 4 && same(s, "else", 4) { return KW_ELSE; }
+        return 0;
+    }
+    if c == 119 {
+        if n == 5 && same(s, "while", 5) { return KW_WHILE; }
+        return 0;
+    }
+    if c == 114 {
+        if n == 6 && same(s, "return", 6) { return KW_RETURN; }
+        return 0;
+    }
+    if c == 112 {
+        if n == 5 && same(s, "print", 5) { return KW_PRINT; }
+        return 0;
+    }
+    if c == 116 {
+        if n == 4 && same(s, "true", 4) { return KW_TRUE; }
+        return 0;
+    }
+    if c == 115 {
+        if n == 6 && same(s, "switch", 6) { return KW_SWITCH; }
+        return 0;
+    }
+    if c == 99 {
+        if n == 4 && same(s, "case", 4) { return KW_CASE; }
+        return 0;
+    }
+    return 0;
+}
+
+// read the next token into tok. T_NUM is set only for a number; for any other
+// token it keeps what the slot held before and nothing reads it.
+fn lex(tok: i32) {
+    let end: i32 = SRC + load32(S_SRCLEN);
+    let p: i32 = load32(S_POS);
+    let cls: i32 = CLS;
+    let scanning: i32 = 1;
+    while scanning {
+        scanning = 0;
+        while band(load8(cls + load8(p)), 4) != 0 {
+            p = p + 1;
+        }
+        if load8(p) == 47 && p < end {
+            let d: i32 = load8(p + 1);
+            if d == 47 {
+                while p < end && load8(p) != 10 {
+                    p = p + 1;
+                }
+                scanning = 1;
+            }
+            if d == 42 {
+                let open: i32 = p;
+                p = p + 2;
+                let closed: i32 = 0;
+                while p < end && !closed {
+                    if load8(p) == 42 && load8(p + 1) == 47 {
+                        p = p + 2;
+                        closed = 1;
+                    } else {
+                        p = p + 1;
+                    }
+                }
+                if !closed {
+                    fail(open, "unterminated block comment");
+                }
+                scanning = 1;
+            }
+        }
+    }
+    if p >= end {
+        store32(tok, K_EOF);
+        store32(tok + T_START, p);
+        store32(tok + T_END, p);
+        store32(tok + T_AUX, 0);
+        store32(S_POS, p);
+        return;
+    }
+    let start: i32 = p;
+    let c: i32 = load8(p);
+    let bits: i32 = load8(cls + c);
+    if band(bits, 1) != 0 {
+        p = p + 1;
+        while band(load8(cls + load8(p)), 3) != 0 {
+            p = p + 1;
+        }
+        let kw: i32 = kw_of(start, p);
+        if kw != 0 {
+            store32(tok, K_KW);
+            store32(tok + T_START, start);
+            store32(tok + T_END, p);
+            store32(tok + T_AUX, kw);
+            } else {
+            store32(tok, K_IDENT);
+            store32(tok + T_START, start);
+            store32(tok + T_END, p);
+            store32(tok + T_AUX, 0);
+            }
+        store32(S_POS, p);
+        return;
+    }
+    if band(bits, 2) != 0 {
+        // an integer literal that does not fit in i64 reads as 0
+        let value: i64 = 0;
+        let overflow: i32 = 0;
+        while band(load8(cls + load8(p)), 2) != 0 {
+            let d: i64 = i64(load8(p) - 48);
+            if p - start < 18 {
+                // up to 18 digits always fit
+                value = value * 10 + d;
+            } else {
+                if value > (9223372036854775807 - d) / 10 {
+                    overflow = 1;
+                } else {
+                    value = value * 10 + d;
+                }
+            }
+            p = p + 1;
+        }
+        if load8(p) == 46 && band(load8(cls + load8(p + 1)), 2) != 0 {
+            p = p + 1;
+            while band(load8(cls + load8(p)), 2) != 0 {
+                p = p + 1;
+            }
+            store32(tok, K_FLOAT);
+            store32(tok + T_START, start);
+            store32(tok + T_END, p);
+            store32(tok + T_AUX, 0);
+            store64(tok + T_NUM, float_bits(start, p));
+            store32(S_POS, p);
+            return;
+        }
+        if overflow {
+            value = 0;
+        }
+        store32(tok, K_INT);
+        store32(tok + T_START, start);
+        store32(tok + T_END, p);
+        store32(tok + T_AUX, 0);
+        store64(tok + T_NUM, value);
+        store32(S_POS, p);
+        return;
+    }
+    if c == 34 {
+        p = p + 1;
+        let open: i32 = 1;
+        while open {
+            if p >= end || load8(p) == 10 {
+                fail(start, "unterminated string literal");
+            }
+            let q: i32 = load8(p);
+            p = p + 1;
+            if q == 92 {
+                p = p + 1;
+            } else {
+                if q == 34 {
+                    open = 0;
+                }
+            }
+        }
+        store32(tok, K_STR);
+        store32(tok + T_START, start);
+        store32(tok + T_END, p);
+        store32(tok + T_AUX, 0);
+        store32(S_POS, p);
+        return;
+    }
+    let d: i32 = load8(p + 1);
+    let pid: i32 = 0;
+    let width: i32 = 2;
+    if c == 45 && d == 62 { pid = P_ARROW; }
+    if c == 61 && d == 61 { pid = P_EQEQ; }
+    if c == 33 && d == 61 { pid = P_NE; }
+    if c == 60 && d == 61 { pid = P_LE; }
+    if c == 62 && d == 61 { pid = P_GE; }
+    if c == 38 && d == 38 { pid = P_ANDAND; }
+    if c == 124 && d == 124 { pid = P_OROR; }
+    if pid == 0 {
+        width = 1;
+        pid = load8(PCLS + c);
+    }
+    if pid == 0 {
+        store8(TMP + 8, 39);
+        store8(TMP + 9, c);
+        store8(TMP + 10, 39);
+        store8(TMP + 11, 0);
+        fail2(start, "unexpected character ", TMP + 8);
+    }
+    p = p + width;
+    store32(tok, K_PUNCT);
+    store32(tok + T_START, start);
+    store32(tok + T_END, p);
+    store32(tok + T_AUX, pid);
+    store64(tok + T_NUM, 0);
+    store32(S_POS, p);
+}

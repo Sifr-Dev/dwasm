@@ -1,0 +1,4 @@
+// expect: declared twice
+fn f() { }
+fn f() { }
+fn main(){ }

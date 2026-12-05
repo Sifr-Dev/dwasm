@@ -1,0 +1,23 @@
+// Collatz steps for the first twenty starting values.
+fn steps(start: i64) -> i32 {
+    let n: i64 = start;
+    let count: i32 = 0;
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        count = count + 1;
+    }
+    return count;
+}
+
+fn main() -> i32 {
+    let i: i64 = 1;
+    while i <= 20 {
+        print(steps(i));
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,1 @@
+fn main(){ store8(4000, 200); print(load8(4000)); }

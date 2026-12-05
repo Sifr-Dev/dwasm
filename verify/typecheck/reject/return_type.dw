@@ -1,0 +1,3 @@
+// expect: wrong type
+fn f() -> i32 { let x: i64 = 1; return x; }
+fn main(){ print(f()); }

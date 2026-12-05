@@ -1,0 +1,122 @@
+{
+  "compiler_module_bytes": 78199,
+  "examples": 16,
+  "failures": 0,
+  "passing": 16,
+  "results": [
+    {
+      "byte_identical": true,
+      "bytes": 429,
+      "example": "big.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 433,
+      "example": "branches.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 474,
+      "example": "collatz.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 415,
+      "example": "counts.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 400,
+      "example": "division.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 381,
+      "example": "divzero.dw",
+      "output_matches": true,
+      "trapped": true
+    },
+    {
+      "byte_identical": true,
+      "bytes": 448,
+      "example": "exports.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 437,
+      "example": "factorial.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 475,
+      "example": "fib.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 501,
+      "example": "fizzbuzz.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 476,
+      "example": "floats.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 448,
+      "example": "gcd.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 495,
+      "example": "logic.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 453,
+      "example": "mixed.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 485,
+      "example": "primes.dw",
+      "output_matches": true,
+      "trapped": false
+    },
+    {
+      "byte_identical": true,
+      "bytes": 406,
+      "example": "shadow.dw",
+      "output_matches": true,
+      "trapped": false
+    }
+  ],
+  "runtime": "wasmtime 51.0.0 (32656dc48 2026-11-20)",
+  "schema": "dwasm.equivalence.v1"
+}

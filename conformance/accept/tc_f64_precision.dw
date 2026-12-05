@@ -1,0 +1,5 @@
+// literals that need exact rounding
+fn main() {
+    print(i64(9007199254740993.0));
+    print(i64(0.1 * 10000000000000000.0));
+}

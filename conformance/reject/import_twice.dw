@@ -1,0 +1,3 @@
+import fn inc(x: i32) -> i32;
+import fn inc(x: i32) -> i32;
+fn main() {}

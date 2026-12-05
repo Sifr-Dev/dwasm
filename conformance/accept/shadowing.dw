@@ -1,0 +1,1 @@
+fn main() -> i32 { let v: i32 = 1; if v == 1 { let v: i32 = 2; print(v); { let v: i32 = 3; print(v); } print(v); } print(v); return 0; }

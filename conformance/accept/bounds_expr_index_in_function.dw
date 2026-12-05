@@ -1,0 +1,11 @@
+array a: i64[2];
+fn f(k: i32) -> i64 {
+    a[1] = 9;
+    return a[k - 1] + a[k - 2];
+}
+fn main() -> i32 {
+    print(f(2));
+    print(f(1));
+    print(f(0));
+    return 0;
+}

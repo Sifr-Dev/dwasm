@@ -1,0 +1,19 @@
+// a switch inside a loop and a branch, with a let in a case body
+fn main() -> i32 {
+    let x: i32 = 0;
+    let acc: i32 = 0;
+    while x < 5 {
+        if x >= 1 {
+            switch x {
+                case 1 { let t: i32 = 5; acc = acc + t; }
+                case 2 { acc = acc + 6; }
+                case 3 { acc = acc + 7; }
+                else { acc = acc + 8; }
+            }
+        }
+        x = x + 1;
+    }
+    print(acc);
+    print(x);
+    return 0;
+}

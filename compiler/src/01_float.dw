@@ -1,0 +1,269 @@
+// ---------------------------------------------------------------- f64 literals
+// A decimal literal is converted to the nearest double, ties to even, with exact
+// arithmetic: the digits are kept as a decimal number of at most 800 digits and
+// shifted by powers of two until the value sits in the range of a 53 bit
+// mantissa. Digits past 800 only set a sticky flag. No floating point is used,
+// so the compiler can build itself before it knows what f64 is.
+//
+// The digits live at FDIG, one value 0 to 9 per byte. S_FND is the digit count,
+// S_FDP is the position of the decimal point relative to the first digit, and
+// S_FTR says that nonzero digits were dropped.
+
+fn fl_trim() {
+    let n: i32 = load32(S_FND);
+    while n > 0 && load8(FDIG + n - 1) == 0 {
+        n = n - 1;
+    }
+    store32(S_FND, n);
+    if n == 0 {
+        store32(S_FDP, 0);
+    }
+}
+
+fn fl_pow2(k: i32) -> i64 {
+    let p: i64 = 1;
+    let i: i32 = 0;
+    while i < k {
+        p = p * 2;
+        i = i + 1;
+    }
+    return p;
+}
+
+// divide by 2^k, 1 <= k <= 56
+fn fl_right(k: i32) {
+    let nd: i32 = load32(S_FND);
+    let p2: i64 = fl_pow2(k);
+    let r: i32 = 0;
+    let w: i32 = 0;
+    let n: i64 = 0;
+    let going: i32 = 1;
+    while going && n < p2 {
+        if r >= nd {
+            if n == 0 {
+                store32(S_FND, 0);
+                return;
+            }
+            while n < p2 {
+                n = n * 10;
+                r = r + 1;
+            }
+            going = 0;
+        } else {
+            n = n * 10 + i64(load8(FDIG + r));
+            r = r + 1;
+        }
+    }
+    store32(S_FDP, load32(S_FDP) - (r - 1));
+    while r < nd {
+        let c: i32 = load8(FDIG + r);
+        store8(FDIG + w, i32(n / p2));
+        w = w + 1;
+        n = n % p2;
+        n = n * 10 + i64(c);
+        r = r + 1;
+    }
+    while n > 0 {
+        let dig: i32 = i32(n / p2);
+        n = n % p2;
+        if w < 800 {
+            store8(FDIG + w, dig);
+            w = w + 1;
+        } else {
+            if dig > 0 {
+                store32(S_FTR, 1);
+            }
+        }
+        n = n * 10;
+    }
+    store32(S_FND, w);
+    fl_trim();
+}
+
+// multiply by 2^k, 1 <= k <= 56
+fn fl_left(k: i32) {
+    let nd: i32 = load32(S_FND);
+    let p2: i64 = fl_pow2(k);
+    let n: i64 = 0;
+    let r: i32 = nd - 1;
+    while r >= 0 {
+        n = n + i64(load8(FDIG + r)) * p2;
+        store8(FTMP + r + 20, i32(n % 10));
+        n = n / 10;
+        r = r - 1;
+    }
+    let idx: i32 = 19;
+    while n > 0 {
+        store8(FTMP + idx, i32(n % 10));
+        n = n / 10;
+        idx = idx - 1;
+    }
+    let start: i32 = idx + 1;
+    let total: i32 = nd + 20 - start;
+    store32(S_FDP, load32(S_FDP) + 20 - start);
+    let i: i32 = 0;
+    while i < total {
+        let dig: i32 = load8(FTMP + start + i);
+        if i < 800 {
+            store8(FDIG + i, dig);
+        } else {
+            if dig > 0 {
+                store32(S_FTR, 1);
+            }
+        }
+        i = i + 1;
+    }
+    if total > 800 {
+        total = 800;
+    }
+    store32(S_FND, total);
+    fl_trim();
+}
+
+// multiply by 2^k, k of either sign
+fn fl_shift(k: i32) {
+    if load32(S_FND) == 0 || k == 0 {
+        return;
+    }
+    if k > 0 {
+        while k > 56 {
+            fl_left(56);
+            k = k - 56;
+        }
+        fl_left(k);
+    } else {
+        k = 0 - k;
+        while k > 56 {
+            fl_right(56);
+            k = k - 56;
+        }
+        fl_right(k);
+    }
+}
+
+// the shift that is safe for a decimal point at position n
+fn fl_step(n: i32) -> i32 {
+    if n == 0 { return 1; }
+    if n == 1 { return 3; }
+    if n == 2 { return 6; }
+    if n == 3 { return 9; }
+    if n == 4 { return 13; }
+    if n == 5 { return 16; }
+    if n == 6 { return 19; }
+    if n == 7 { return 23; }
+    if n == 8 { return 26; }
+    return 27;
+}
+
+fn fl_round_up(x: i32) -> i32 {
+    let nd: i32 = load32(S_FND);
+    if x < 0 || x >= nd {
+        return 0;
+    }
+    if load8(FDIG + x) == 5 && x + 1 == nd {
+        if load32(S_FTR) {
+            return 1;
+        }
+        return x > 0 && band(load8(FDIG + x - 1), 1) != 0;
+    }
+    return load8(FDIG + x) >= 5;
+}
+
+// the bits of the double nearest to the literal in [s, e): digits, a dot, digits
+fn float_bits(s: i32, e: i32) -> i64 {
+    let cnt: i32 = 0;
+    let dp: i32 = 0;
+    let sawdot: i32 = 0;
+    let p: i32 = s;
+    store32(S_FTR, 0);
+    while p < e {
+        let c: i32 = load8(p);
+        if c == 46 {
+            sawdot = 1;
+            dp = cnt;
+        } else {
+            let dig: i32 = c - 48;
+            if dig == 0 && cnt == 0 {
+                if sawdot {
+                    dp = dp - 1;
+                }
+            } else {
+                if cnt < 800 {
+                    store8(FDIG + cnt, dig);
+                } else {
+                    if dig > 0 {
+                        store32(S_FTR, 1);
+                    }
+                }
+                cnt = cnt + 1;
+            }
+        }
+        p = p + 1;
+    }
+    if !sawdot {
+        dp = cnt;
+    }
+    if cnt > 800 {
+        cnt = 800;
+    }
+    store32(S_FND, cnt);
+    store32(S_FDP, dp);
+    fl_trim();
+    if load32(S_FND) == 0 {
+        return 0;
+    }
+    let inf: i64 = 9218868437227405312;
+    if load32(S_FDP) > 310 {
+        return inf;
+    }
+    if load32(S_FDP) < -330 {
+        return 0;
+    }
+    let exp: i32 = 0;
+    while load32(S_FDP) > 0 {
+        let n: i32 = fl_step(load32(S_FDP));
+        fl_shift(0 - n);
+        exp = exp + n;
+    }
+    while load32(S_FDP) < 0 || (load32(S_FDP) == 0 && load8(FDIG) < 5) {
+        let n: i32 = fl_step(0 - load32(S_FDP));
+        fl_shift(n);
+        exp = exp - n;
+    }
+    exp = exp - 1;
+    if exp < -1022 {
+        let n: i32 = -1022 - exp;
+        fl_shift(0 - n);
+        exp = exp + n;
+    }
+    if exp + 1023 >= 2047 {
+        return inf;
+    }
+    fl_shift(53);
+    let nd: i32 = load32(S_FND);
+    dp = load32(S_FDP);
+    let mant: i64 = 0;
+    let i: i32 = 0;
+    while i < dp && i < nd {
+        mant = mant * 10 + i64(load8(FDIG + i));
+        i = i + 1;
+    }
+    while i < dp {
+        mant = mant * 10;
+        i = i + 1;
+    }
+    if dp < nd && fl_round_up(dp) {
+        mant = mant + 1;
+    }
+    if mant == 9007199254740992 {
+        mant = 4503599627370496;
+        exp = exp + 1;
+        if exp + 1023 >= 2047 {
+            return inf;
+        }
+    }
+    if mant < 4503599627370496 {
+        exp = -1023;
+    }
+    return (mant % 4503599627370496) + i64(exp + 1023) * 4503599627370496;
+}

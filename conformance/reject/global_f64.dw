@@ -1,0 +1,2 @@
+global g: f64 = 1;
+fn main() -> i32 { return 0; }

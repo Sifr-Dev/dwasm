@@ -1,0 +1,2 @@
+array w: i64[3];
+fn main() -> i32 { w[0] = 1; w[1] = 1099511627776; w[2] = 3; print(w[0]); print(w[1]); print(w[2]); return 0; }

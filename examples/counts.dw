@@ -1,0 +1,13 @@
+// Zero, single digit boundaries and the i32 wrap at the extremes.
+fn main() -> i32 {
+    print(0);
+    print(9);
+    print(10);
+    print(99);
+    print(100);
+    print(2147483647);
+    print(0 - 2147483647 - 1);
+    let x: i32 = 2147483647;
+    print(x + 1);
+    return 0;
+}

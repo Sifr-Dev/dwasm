@@ -1,0 +1,13 @@
+// Division and remainder truncate toward zero, as WebAssembly does.
+fn main() -> i32 {
+    print(7 / 2);
+    print(-7 / 2);
+    print(7 / -2);
+    print(-7 / -2);
+    print(7 % 3);
+    print(-7 % 3);
+    print(7 % -3);
+    print(-7 % -3);
+    print(0 - 2147483647 - 1);
+    return 0;
+}

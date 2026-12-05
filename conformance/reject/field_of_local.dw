@@ -1,0 +1,1 @@
+fn main() { let p: i32 = 1; print(p.a); }

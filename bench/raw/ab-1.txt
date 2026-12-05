@@ -1,0 +1,6 @@
+cur wasm                     total  14.67  startup  6.59  marginal  8.08   (p25 total  14.54, p25 startup  6.26)
+cur aot                      total  12.25  startup  4.88  marginal  7.36   (p25 total  11.91, p25 startup  4.80)
+v013 wasm                    total  14.73  startup  6.67  marginal  8.06   (p25 total  14.41, p25 startup  6.38)
+v013 aot                     total  12.35  startup  5.08  marginal  7.27   (p25 total  11.87, p25 startup  4.83)
+v06 wasm                     total  13.42  startup  6.00  marginal  7.42   (p25 total  12.92, p25 startup  5.76)
+v06 aot                      total  12.25  startup  4.95  marginal  7.30   (p25 total  12.00, p25 startup  4.71)

@@ -1,0 +1,125 @@
+{
+ "rounds": 61,
+ "input": {
+  "d_bytes": 250064,
+  "wat_bytes": 821672,
+  "as_bytes": 235118
+ },
+ "dwasm_output_identical_to_python_reference": true,
+ "environment": {
+  "platform": "Linux-7.3.4-x86_64-with-glibc2.35",
+  "cpu": "x86_64",
+  "wasmtime": "wasmtime 27.0.0 (8eefa236f 2024-11-20)",
+  "node": "v22.23.5",
+  "wat2wasm": "1.0.36",
+  "wasm-tools": "wasm-tools 1.219.1 (91be0bbc8 2024-10-10)",
+  "assemblyscript": "0.28.21",
+  "python": "3.10.12"
+ },
+ "results": {
+  "dwasm 0.9, wasmtime": {
+   "track": "A",
+   "total_ms": 5.43,
+   "startup_ms": 2.42,
+   "marginal_ms": 3.01,
+   "min_ms": 4.9,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "dwasm 0.9, wasmtime precompiled": {
+   "track": "A",
+   "total_ms": 4.66,
+   "startup_ms": 1.91,
+   "marginal_ms": 2.74,
+   "min_ms": 4.32,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "dwasm 0.9, node": {
+   "track": "A",
+   "total_ms": 27.68,
+   "startup_ms": 19.42,
+   "marginal_ms": 8.26,
+   "min_ms": 25.35,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "dwasm 0.8.0 (first work stack build), wasmtime": {
+   "track": "A",
+   "total_ms": 6.58,
+   "startup_ms": 2.72,
+   "marginal_ms": 3.86,
+   "min_ms": 5.58,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "dwasm 0.6.0 (nesting limited by the host stack), wasmtime": {
+   "track": "A",
+   "total_ms": 5.31,
+   "startup_ms": 2.42,
+   "marginal_ms": 2.89,
+   "min_ms": 4.62,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "dwasm 0.4.0 (Rust build), wasmtime": {
+   "track": "A",
+   "total_ms": 5.86,
+   "startup_ms": 3.21,
+   "marginal_ms": 2.65,
+   "min_ms": 5.38,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "dwasm 0.4.0 (Rust build), wasmtime precompiled": {
+   "track": "A",
+   "total_ms": 4.42,
+   "startup_ms": 1.91,
+   "marginal_ms": 2.51,
+   "min_ms": 4.24,
+   "samples": 61,
+   "output_bytes": 84409
+  },
+  "wat2wasm (wabt)": {
+   "track": "B",
+   "total_ms": 8.79,
+   "startup_ms": 0.94,
+   "marginal_ms": 7.84,
+   "min_ms": 8.44,
+   "samples": 61,
+   "output_bytes": 83866
+  },
+  "wasm-tools parse": {
+   "track": "B",
+   "total_ms": 8.48,
+   "startup_ms": 1.08,
+   "marginal_ms": 7.4,
+   "min_ms": 8.27,
+   "samples": 61,
+   "output_bytes": 91341
+  },
+  "AssemblyScript asc -O0": {
+   "track": "B",
+   "total_ms": 772.5,
+   "startup_ms": 592.68,
+   "marginal_ms": 179.81,
+   "min_ms": 753.95,
+   "samples": 16,
+   "output_bytes": 84170
+  },
+  "AssemblyScript asc -O1": {
+   "track": "B",
+   "total_ms": 1420.12,
+   "startup_ms": 601.58,
+   "marginal_ms": 818.54,
+   "min_ms": 1367.09,
+   "samples": 16,
+   "output_bytes": 59835
+  },
+  "python reference, in process": {
+   "track": "context",
+   "total_ms": 207.69,
+   "output_bytes": 84409
+  }
+ }
+}

@@ -1,0 +1,29 @@
+fn steps(start: i64) -> i32 {
+    let n: i64 = start;
+    let c: i32 = 0;
+    while n != 1 {
+        if n % 2 == 0 {
+            n = n / 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        c = c + 1;
+    }
+    return c;
+}
+fn main() -> i32 {
+    let i: i64 = 1;
+    let total: i64 = 0;
+    let best: i32 = 0;
+    while i <= 400000 {
+        let s: i32 = steps(i);
+        total = total + i64(s);
+        if s > best {
+            best = s;
+        }
+        i = i + 1;
+    }
+    print(total);
+    print(best);
+    return 0;
+}

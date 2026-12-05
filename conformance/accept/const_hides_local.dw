@@ -1,0 +1,1 @@
+const A = 5; fn main() -> i32 { let A: i32 = 1; print(A); return 0; }

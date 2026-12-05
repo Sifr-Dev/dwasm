@@ -1,0 +1,2 @@
+// expect: does not fit in i32
+fn main(){ let x: i32 = 4294967296; }

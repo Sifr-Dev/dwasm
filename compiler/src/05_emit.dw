@@ -1,0 +1,5203 @@
+// -------------------------------------------------------------------- emitter
+// Opcodes are written in decimal because the language has no hex literals.
+
+fn tybyte(ty: i32) -> i32 {
+    if ty == TY_I32 { return 127; }
+    if ty == TY_I64 { return 126; }
+    if ty == TY_F64 { return 124; }
+    return 64;
+}
+
+fn op(b: i32) {
+    let p: i32 = load32(B_BODY);
+    if p >= BODY_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, b);
+    store32(B_BODY, p + 1);
+}
+
+fn i32_const(v: i32) {
+    let p: i32 = load32(B_BODY);
+    if p + 8 > BODY_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, 65);
+    if v >= 0 && v < 64 {
+        store8(p + 1, v);
+        store32(B_BODY, p + 2);
+    } else {
+        store32(B_BODY, p + 1);
+        sleb(B_BODY, i64(v));
+    }
+}
+
+fn i64_const(v: i64) {
+    op(66);
+    sleb(B_BODY, v);
+}
+
+fn local_get(i: i32) {
+    let p: i32 = load32(B_BODY);
+    if p + 8 > BODY_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, 32);
+    if i >= GFLAG {
+        store8(p, 35);
+        store32(B_BODY, p + 1);
+        uleb(B_BODY, i - GFLAG);
+        return;
+    }
+    if i < 128 {
+        store8(p + 1, i);
+        store32(B_BODY, p + 2);
+    } else {
+        store32(B_BODY, p + 1);
+        uleb(B_BODY, i);
+    }
+}
+
+fn local_set(i: i32) {
+    let p: i32 = load32(B_BODY);
+    if p + 8 > BODY_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, 33);
+    if i >= GFLAG {
+        store8(p, 36);
+        store32(B_BODY, p + 1);
+        uleb(B_BODY, i - GFLAG);
+        return;
+    }
+    if i < 128 {
+        store8(p + 1, i);
+        store32(B_BODY, p + 2);
+    } else {
+        store32(B_BODY, p + 1);
+        uleb(B_BODY, i);
+    }
+}
+
+// 0.58: return_call, the same argument list and the same index, and no return after it
+fn tailcall_fn(i: i32) {
+    let p: i32 = load32(B_BODY);
+    if p + 8 > BODY_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, 18);
+    if i < 128 {
+        store8(p + 1, i);
+        store32(B_BODY, p + 2);
+    } else {
+        store32(B_BODY, p + 1);
+        uleb(B_BODY, i);
+    }
+}
+
+fn call_fn(i: i32) {
+    let p: i32 = load32(B_BODY);
+    if p + 8 > BODY_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    store8(p, 16);
+    if i < 128 {
+        store8(p + 1, i);
+        store32(B_BODY, p + 2);
+    } else {
+        store32(B_BODY, p + 1);
+        uleb(B_BODY, i);
+    }
+}
+
+// instruction for a binary operator on a type
+fn binop(ty: i32, o: i32) -> i32 {
+    if ty == TY_F64 {
+        if o == OP_ADD { return 160; }
+        if o == OP_SUB { return 161; }
+        if o == OP_MUL { return 162; }
+        if o == OP_DIV { return 163; }
+        if o == OP_EQ { return 97; }
+        if o == OP_NE { return 98; }
+        if o == OP_LT { return 99; }
+        if o == OP_GT { return 100; }
+        if o == OP_LE { return 101; }
+        if o == OP_GE { return 102; }
+        return 1;
+    }
+    if ty == TY_I32 {
+        if o == OP_ADD { return 106; }
+        if o == OP_SUB { return 107; }
+        if o == OP_MUL { return 108; }
+        if o == OP_DIV { return 109; }
+        if o == OP_REM { return 111; }
+        if o == OP_EQ { return 70; }
+        if o == OP_NE { return 71; }
+        if o == OP_LT { return 72; }
+        if o == OP_GT { return 74; }
+        if o == OP_LE { return 76; }
+        if o == OP_GE { return 78; }
+    } else {
+        if o == OP_ADD { return 124; }
+        if o == OP_SUB { return 125; }
+        if o == OP_MUL { return 126; }
+        if o == OP_DIV { return 127; }
+        if o == OP_REM { return 129; }
+        if o == OP_EQ { return 81; }
+        if o == OP_NE { return 82; }
+        if o == OP_LT { return 83; }
+        if o == OP_GT { return 85; }
+        if o == OP_LE { return 87; }
+        if o == OP_GE { return 89; }
+    }
+    return 1;
+}
+
+// The emitter keeps its own stack of pending work in linear memory instead of
+// calling itself, so the depth of the program being compiled never reaches the
+// host's call stack. Each entry is a task code and one argument, 8 bytes. A node
+// that has children emits what comes before them, then pushes what comes after
+// them and the children, last first, so the stack pops in output order.
+const ET_EXPR = 1;
+const ET_STMT = 2;
+const ET_STMTS = 3;
+const ET_ARGS = 4;
+const ET_OP = 5;
+const ET_I32 = 6;
+const ET_ULEB = 7;
+const ET_SET = 8;
+const ET_LTY = 9;
+const ET_CALL = 10;
+const ET_INTR = 11;
+const ET_EXIT = 27;
+const ET_ALOAD = 12;
+const ET_ASTORE = 13;
+const ET_AADDR = 14;
+// 0.28: local.tee and local.get of the temporary local, so a strength reduction can read an expression twice
+const ET_TEE = 15;
+const ET_TGET = 16;
+const ET_I64 = 17;
+// 0.34: remember the expression a loop body now reads from the third temporary local
+const ET_HSET = 18;
+const ET_HCUR = 19;
+// 0.46: pop the counter range a loop body was emitting under, and remember the statement just
+// emitted so the next one can read the literal value assigned immediately before it
+const ET_IVPOP = 20;
+// 0.52: a prefixed opcode, 0xFC then a ULEB subopcode, for the bulk memory instructions
+const ET_OP2 = 23;
+// 0.55: the SIMD prefix, 0xFD then a ULEB subopcode
+const ET_OP3 = 24;
+const ET_SETLAST = 21;
+// 0.58: a tail call, `return_call`
+const ET_TCALL = 25;
+// 0.60: a tee that keeps the quotient entry. Every other tee writes the same local, so it drops the entry.
+const ET_TEEKEEP = 26;
+// 0.47: forget every literal a branch or a loop body assigned
+const ET_LITCLR = 22;
+
+fn tpush(code: i32, arg: i32) {
+    let p: i32 = load32(S_SP);
+    if p + 8 > STK_END {
+        fail(SRC, "the program nests deeper than this compiler can hold");
+    }
+    store32(p, code);
+    store32(p + 4, arg);
+    store32(S_SP, p + 8);
+}
+
+// A statement whose expression has no children is written at once, and 1 is
+// returned. Any other is left alone and 0 is returned.
+fn stmt_inline(id: i32) -> i32 {
+    let k: i32 = load32(id);
+    let value: i32 = load32(id + N_A);
+    if k == NK_RETURN && load32(id + N_B) != 0 {
+        return 0;  // two values leave on the stack, so it is never a leaf
+    }
+    if k == NK_LET || k == NK_ASSIGN || k == NK_PRINT || k == NK_RETURN || k == NK_EXPRSTMT {
+        if value == 0 && k == NK_RETURN {
+            op(15);
+            return 1;
+        }
+        if (load32(value) < NK_LEAF_END) {
+            lit_note(id);
+            em_leaf(value);
+            if k == NK_LET {
+                bput(B_LOCALS, tybyte(load32(value + N_TY)));
+                local_set(load32(id + N_B));
+            }
+            if k == NK_ASSIGN {
+                local_set(load32(id + N_B));
+            }
+            if k == NK_PRINT {
+                if load32(value + N_TY) == TY_I32 {
+                    call_fn(load32(S_IMPORTS) + 2);
+                } else {
+                    call_fn(load32(S_IMPORTS) + 1);
+                }
+            }
+            if k == NK_RETURN {
+                op(15);
+            }
+            if k == NK_EXPRSTMT {
+                if load32(value + N_TY) != TY_VOID {
+                    op(26);
+                }
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// 1 when the statement always transfers control: a return, or a call to trap (0.33)
+fn stmt_terminates(id: i32) -> i32 {
+    let k: i32 = load32(id);
+    if k == NK_RETURN {
+        return 1;
+    }
+    if k == NK_EXPRSTMT {
+        let v: i32 = load32(id + N_A);
+        if load32(v) == NK_CALL {
+            if lit_eq(load32(v + N_S), load32(v + N_E), "trap") {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+// 1 when the statement list declares a local anywhere inside it, so the emitter cannot
+// drop it: a local that is not declared would move every local after it. The environment
+// area is scratch here, because the checker has finished with it before the emitter runs.
+fn list_has_let(st: i32) -> i32 {
+    let sp: i32 = ENV;
+    while st != 0 {
+        if sp + 4 >= FNTAB {
+            return 1;
+        }
+        store32(sp, st);
+        sp = sp + 4;
+        st = load32(st + N_NEXT);
+    }
+    while sp > ENV {
+        sp = sp - 4;
+        let n: i32 = load32(sp);
+        let k: i32 = load32(n);
+        if k == NK_LET || k == NK_LET2 {
+            return 1;
+        }
+        if k == NK_BLOCK {
+            let b: i32 = load32(n + N_A);
+            while b != 0 {
+                if sp + 4 >= FNTAB {
+                    return 1;
+                }
+                store32(sp, b);
+                sp = sp + 4;
+                b = load32(b + N_NEXT);
+            }
+        }
+        if k == NK_IF {
+            let t: i32 = load32(load32(n + N_B) + N_A);
+            while t != 0 {
+                if sp + 4 >= FNTAB {
+                    return 1;
+                }
+                store32(sp, t);
+                sp = sp + 4;
+                t = load32(t + N_NEXT);
+            }
+            let o: i32 = load32(n + N_C);
+            if o != 0 {
+                if sp + 4 >= FNTAB {
+                    return 1;
+                }
+                store32(sp, o);
+                sp = sp + 4;
+            }
+        }
+        if k == NK_WHILE {
+            let t: i32 = load32(load32(n + N_B) + N_A);
+            while t != 0 {
+                if sp + 4 >= FNTAB {
+                    return 1;
+                }
+                store32(sp, t);
+                sp = sp + 4;
+                t = load32(t + N_NEXT);
+            }
+        }
+    }
+    return 0;
+}
+
+// 0.34: loop-invariant code motion. An expression in a loop body whose leaves are literals and
+// locals the body never assigns, built only from operators that cannot trap, is evaluated once
+// before the loop into the third temporary local, and the body reads it back with local.get.
+// The node is remembered in S_HOIST and em_expr answers it with that read. A call, an array read
+// and a division or remainder are never hoisted: each can trap, and moving it out of the loop
+// would change when the trap happens (the loop may run zero times). Globals are never hoisted
+// either, because a call in the body can change one. Names are compared by their source text, so
+// a shadowing declaration is treated as an assignment, which costs an optimisation and never
+// changes what the program does. One hoist per loop: a nested loop that hoists replaces the
+// remembered node, and the enclosing expression is then emitted where it was, only slower.
+fn hoist_hasvar(id: i32, d: i32) -> i32 {
+    if d > 64 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_VAR {
+        return 1;
+    }
+    if k == NK_UNARY {
+        return hoist_hasvar(load32(id + N_A), d + 1);
+    }
+    if k == NK_BINARY {
+        if hoist_hasvar(load32(id + N_A), d + 1) != 0 {
+            return 1;
+        }
+        return hoist_hasvar(load32(id + N_B), d + 1);
+    }
+    return 0;
+}
+
+// 1 when the body assigns the name, by a let or an assignment, anywhere inside it. The walk
+// keeps its own stack so a deeply nested body cannot recurse, and gives up (answers 1, so nothing
+// is hoisted) when the stack is full.
+fn body_assigns(st: i32, s: i32, e: i32) -> i32 {
+    let base: i32 = ENV + 262144;
+    let top: i32 = ENV + 524288;
+    let sp: i32 = base;
+    while st != 0 {
+        if sp + 4 > top {
+            return 1;
+        }
+        store32(sp, st);
+        sp = sp + 4;
+        st = load32(st + N_NEXT);
+    }
+    while sp > base {
+        sp = sp - 4;
+        let n: i32 = load32(sp);
+        let k: i32 = load32(n);
+        if k == NK_LET || k == NK_ASSIGN {
+            if span_eq(load32(n + N_S), load32(n + N_E), s, e) != 0 {
+                return 1;
+            }
+        }
+        // 0.57: a two-name let assigns both of its names
+        if k == NK_LET2 {
+            if span_eq(load32(n + N_S), load32(n + N_E), s, e) != 0 {
+                return 1;
+            }
+            let span: i32 = load32(n + N_TY);
+            if span_eq(load32(span + N_S), load32(span + N_E), s, e) != 0 {
+                return 1;
+            }
+        }
+        if k == NK_BLOCK {
+            let b: i32 = load32(n + N_A);
+            while b != 0 {
+                if sp + 4 > top {
+                    return 1;
+                }
+                store32(sp, b);
+                sp = sp + 4;
+                b = load32(b + N_NEXT);
+            }
+        }
+        if k == NK_IF {
+            let t: i32 = load32(load32(n + N_B) + N_A);
+            while t != 0 {
+                if sp + 4 > top {
+                    return 1;
+                }
+                store32(sp, t);
+                sp = sp + 4;
+                t = load32(t + N_NEXT);
+            }
+            let o: i32 = load32(n + N_C);
+            if o != 0 {
+                if sp + 4 > top {
+                    return 1;
+                }
+                store32(sp, o);
+                sp = sp + 4;
+            }
+        }
+        if k == NK_WHILE {
+            let t: i32 = load32(load32(n + N_B) + N_A);
+            while t != 0 {
+                if sp + 4 > top {
+                    return 1;
+                }
+                store32(sp, t);
+                sp = sp + 4;
+                t = load32(t + N_NEXT);
+            }
+        }
+    }
+    return 0;
+}
+
+// the number of nodes in the expression when it may be hoisted out of the loop whose body is st,
+// and 0 when it may not. Past a depth of 64 it answers 0: the win is in short expressions and the
+// compiler's own stack stays bounded.
+fn hoist_ok(id: i32, st: i32, d: i32) -> i32 {
+    if d > 64 {
+        return 0;
+    }
+    if load32(id + N_TY) != TY_I32 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_INT || k == NK_BOOL {
+        return 1;
+    }
+    if k == NK_VAR {
+        if load32(id + N_C) >= GFLAG {
+            return 0;
+        }
+        if body_assigns(st, load32(id + N_S), load32(id + N_E)) != 0 {
+            return 0;
+        }
+        return 1;
+    }
+    if k == NK_UNARY {
+        let c: i32 = hoist_ok(load32(id + N_A), st, d + 1);
+        if c == 0 {
+            return 0;
+        }
+        return c + 1;
+    }
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        if o == OP_DIV || o == OP_REM {
+            return 0;
+        }
+        let a: i32 = hoist_ok(load32(id + N_A), st, d + 1);
+        if a == 0 {
+            return 0;
+        }
+        let b: i32 = hoist_ok(load32(id + N_B), st, d + 1);
+        if b == 0 {
+            return 0;
+        }
+        return a + b + 1;
+    }
+    return 0;
+}
+
+// the hoistable parts of one expression, collected in source order: a node that may move is taken and
+// its children are not searched, so a hoisted node never contains another one. Three at most; the list
+// lives in S_HLIST with its count in S_HN.
+fn hoist_walk(id: i32, body: i32, d: i32) {
+    if id == 0 || d > 64 || load32(S_HN) >= 3 {
+        return;
+    }
+    // at least three nodes, so a bare name or a literal never gets a temporary of its own
+    if hoist_ok(id, body, 0) > 2 {
+        if hoist_hasvar(id, 0) != 0 {
+            let n: i32 = load32(S_HN);
+            store32(S_HLIST + n * 8, id);
+            store32(S_HN, n + 1);
+            return;
+        }
+    }
+    let k: i32 = load32(id);
+    if k == NK_UNARY {
+        hoist_walk(load32(id + N_A), body, d + 1);
+    }
+    if k == NK_BINARY {
+        hoist_walk(load32(id + N_A), body, d + 1);
+        hoist_walk(load32(id + N_B), body, d + 1);
+    }
+}
+
+// the biggest hoistable expression in a loop body, or 0. It needs at least three nodes, so a bare
+// name or a literal never gets a temporary of its own, and it must read at least one local, so an
+// expression constant folding already replaces is left to the folder. Nested loops are not
+// searched: each is searched when it is emitted.
+fn hoist_find(st: i32, body: i32) -> i32 {
+    let base: i32 = ENV;
+    let top: i32 = ENV + 262144;
+    let sp: i32 = base;
+    store32(S_HN, 0);
+    while st != 0 {
+        if sp + 4 > top {
+            return load32(S_HN);
+        }
+        store32(sp, st);
+        sp = sp + 4;
+        st = load32(st + N_NEXT);
+    }
+    while sp > base {
+        sp = sp - 4;
+        let n: i32 = load32(sp);
+        let k: i32 = load32(n);
+        let e: i32 = 0;
+        if k == NK_LET || k == NK_ASSIGN || k == NK_PRINT || k == NK_EXPRSTMT {
+            e = load32(n + N_A);
+        }
+        if e != 0 {
+            hoist_walk(e, body, 0);
+        }
+        if k == NK_BLOCK {
+            let b: i32 = load32(n + N_A);
+            while b != 0 {
+                if sp + 4 > top {
+                    return load32(S_HN);
+                }
+                store32(sp, b);
+                sp = sp + 4;
+                b = load32(b + N_NEXT);
+            }
+        }
+        if k == NK_IF {
+            let t: i32 = load32(load32(n + N_B) + N_A);
+            while t != 0 {
+                if sp + 4 > top {
+                    return load32(S_HN);
+                }
+                store32(sp, t);
+                sp = sp + 4;
+                t = load32(t + N_NEXT);
+            }
+            let o: i32 = load32(n + N_C);
+            if o != 0 {
+                if sp + 4 > top {
+                    return load32(S_HN);
+                }
+                store32(sp, o);
+                sp = sp + 4;
+            }
+        }
+    }
+    return load32(S_HN);
+}
+
+// 0.36: common subexpression elimination inside one statement. Two sides of a binary node that are
+// the same expression, built only from names and literals and operators that cannot trap, are
+// evaluated once into the i32 temporary local and the second side reads it back. A call, an array
+// read and a division or remainder are never commoned: each can trap, and a call can have an effect.
+fn cse_pure(id: i32, d: i32) -> i32 {
+    if id == 0 || d > 64 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_INT || k == NK_BOOL || k == NK_VAR {
+        return 1;
+    }
+    if k == NK_UNARY {
+        return cse_pure(load32(id + N_A), d + 1);
+    }
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        if o == OP_DIV || o == OP_REM {
+            return 0;
+        }
+        if cse_pure(load32(id + N_A), d + 1) == 0 {
+            return 0;
+        }
+        return cse_pure(load32(id + N_B), d + 1);
+    }
+    return 0;
+}
+
+fn cse_nodes(id: i32, d: i32) -> i32 {
+    if id == 0 || d > 64 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_UNARY {
+        return cse_nodes(load32(id + N_A), d + 1) + 1;
+    }
+    if k == NK_BINARY {
+        return cse_nodes(load32(id + N_A), d + 1) + cse_nodes(load32(id + N_B), d + 1) + 1;
+    }
+    return 1;
+}
+
+// 1 when the two expressions are the same: the same kind, the same operator or value or name, and
+// the same children. Names are compared by their slot, which the checker filled in.
+fn cse_eq(a: i32, b: i32, d: i32) -> i32 {
+    if a == 0 || b == 0 || d > 64 {
+        return 0;
+    }
+    if load32(a) != load32(b) {
+        return 0;
+    }
+    let k: i32 = load32(a);
+    if k == NK_INT || k == NK_BOOL || k == NK_FLOAT {
+        return load64(a + N_A) == load64(b + N_A);
+    }
+    if k == NK_VAR {
+        return load32(a + N_C) == load32(b + N_C);
+    }
+    if k == NK_UNARY {
+        if load32(a + N_C) != load32(b + N_C) {
+            return 0;
+        }
+        return cse_eq(load32(a + N_A), load32(b + N_A), d + 1);
+    }
+    if k == NK_BINARY {
+        if load32(a + N_C) != load32(b + N_C) {
+            return 0;
+        }
+        if cse_eq(load32(a + N_A), load32(b + N_A), d + 1) == 0 {
+            return 0;
+        }
+        return cse_eq(load32(a + N_B), load32(b + N_B), d + 1);
+    }
+    return 0;
+}
+
+// 0.38: an array access whose index the loop's own condition has already bounded needs no check.
+// `while i < N { ... a[i] ... }`, N a literal, no let anywhere in the body (so no shadowing), the body
+// not assigning i, and the array's size at most N: the condition already says the index is in range.
+// The mark is written on the index node's N_B, which the emitter reads in arr_address.
+// 0.39: a value a statement has just put in a local is read back from that local instead of computed
+// again. The table holds four entries of (expression, slot). An entry dies when a statement assigns its
+// slot, and a nested block, if or while clears the table, because a local it assigns may or may not have
+// been assigned. Only a pure expression becomes an entry: a call, an array read and a division or a
+// remainder cannot, because they can trap or have an effect.
+const XV_MAX = 4;
+
+fn xv_clear() {
+    let i: i32 = 0;
+    while i < XV_MAX {
+        store32(S_XV + i * 8, 0);
+        i = i + 1;
+    }
+}
+
+fn xv_find(e: i32) -> i32 {
+    let i: i32 = 0;
+    while i < XV_MAX {
+        let x: i32 = load32(S_XV + i * 8);
+        if x != 0 && cse_eq(x, e, 0) != 0 {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn xv_add(e: i32, s: i32) {
+    let i: i32 = 0;
+    while i < XV_MAX {
+        if load32(S_XV + i * 8) == 0 {
+            store32(S_XV + i * 8, e);
+            store32(S_XV + i * 8 + 4, s);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+// 1 when the expression reads local s: an entry dies when a statement assigns a local it reads, not
+// only when it assigns the local the value was stored in
+fn xv_reads(e: i32, s: i32, d: i32) -> i32 {
+    if e == 0 || d > 200 {
+        return 0;
+    }
+    let k: i32 = load32(e);
+    if k == NK_VAR {
+        if load32(e + N_C) == s {
+            return 1;
+        }
+        return 0;
+    }
+    if k == NK_UNARY {
+        return xv_reads(load32(e + N_A), s, d + 1);
+    }
+    if k == NK_BINARY {
+        if xv_reads(load32(e + N_A), s, d + 1) != 0 {
+            return 1;
+        }
+        return xv_reads(load32(e + N_B), s, d + 1);
+    }
+    return 0;
+}
+
+// a call can change a global the expression reads, so it clears the table
+fn xv_hascall(e: i32, d: i32) -> i32 {
+    if e == 0 || d > 200 {
+        return 0;
+    }
+    let k: i32 = load32(e);
+    if k == NK_CALL {
+        return 1;
+    }
+    if k == NK_UNARY || k == NK_INDEX {
+        return xv_hascall(load32(e + N_A), d + 1);
+    }
+    if k == NK_BINARY {
+        if xv_hascall(load32(e + N_A), d + 1) != 0 {
+            return 1;
+        }
+        return xv_hascall(load32(e + N_B), d + 1);
+    }
+    return 0;
+}
+
+fn xv_drop(s: i32) {
+    let i: i32 = 0;
+    while i < XV_MAX {
+        let x: i32 = load32(S_XV + i * 8);
+        if x != 0 {
+            if load32(S_XV + i * 8 + 4) == s || xv_reads(x, s, 0) != 0 {
+                store32(S_XV + i * 8, 0);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+// rewrites an expression that matches an entry into a read of that entry's local, in place
+fn xv_expr(e: i32, d: i32) {
+    if e == 0 || d > 200 {
+        return;
+    }
+    let k: i32 = load32(e);
+    if k == NK_BINARY || k == NK_UNARY {
+        let i: i32 = xv_find(e);
+        if i >= 0 {
+            store32(e, NK_VAR);
+            store32(e + N_A, 0);
+            store32(e + N_B, 0);
+            store32(e + N_C, load32(S_XV + i * 8 + 4));
+            return;
+        }
+    }
+    if k == NK_UNARY {
+        xv_expr(load32(e + N_A), d + 1);
+        return;
+    }
+    if k == NK_BINARY {
+        xv_expr(load32(e + N_A), d + 1);
+        xv_expr(load32(e + N_B), d + 1);
+    }
+}
+
+fn xv_stmts(st: i32) {
+    xv_clear();
+    while st != 0 {
+        let k: i32 = load32(st);
+        let e: i32 = 0;
+        let slot: i32 = -1;
+        if k == NK_LET || k == NK_ASSIGN {
+            e = load32(st + N_A);
+            slot = load32(st + N_B);
+        }
+        if k == NK_PRINT || k == NK_RETURN || k == NK_EXPRSTMT {
+            e = load32(st + N_A);
+        }
+        if e != 0 {
+            xv_expr(e, 0);
+        }
+        if slot >= 0 {
+            xv_drop(slot);
+        }
+        if e != 0 && xv_hascall(e, 0) != 0 {
+            xv_clear();
+        }
+        if e != 0 && slot >= 0 && cse_pure(e, 0) != 0 {
+            let ke: i32 = load32(e);
+            if ke == NK_BINARY || ke == NK_UNARY {
+                xv_add(e, slot);
+            }
+        }
+        if k == NK_BLOCK {
+            xv_stmts(load32(st + N_A));
+            xv_clear();
+        }
+        if k == NK_IF || k == NK_WHILE || k == NK_ISTORE {
+            xv_clear();
+        }
+        st = load32(st + N_NEXT);
+    }
+}
+
+fn pv_walk(st: i32, slot: i32, bound: i32, d: i32) -> i32 {
+    // walks a statement list in order, marking accesses while the loop's index is still the one the
+    // condition tested, and returns 1 as soon as this list assigns it
+    if d > 200 {
+        return 0;
+    }
+    while st != 0 {
+        let k: i32 = load32(st);
+        if k == NK_ASSIGN && load32(st + N_B) == slot {
+            // the value is computed before the store, so it is still under the proof
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+            return 1;
+        }
+        if k == NK_LET || k == NK_ASSIGN || k == NK_PRINT || k == NK_RETURN || k == NK_EXPRSTMT {
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+        }
+        if k == NK_ISTORE {
+            // a store keeps its index bare in N_A and the array entry in N_C, and pv_mark_expr only
+            // marks from an NK_INDEX outward, so the store's own index is marked here
+            let sidx: i32 = load32(st + N_A);
+            if load32(sidx) == NK_VAR && load32(sidx + N_C) == slot && load32(load32(st + N_C) + 12) <= bound {
+                store32(sidx + N_B, 1);
+            }
+            pv_mark_expr(sidx, slot, bound, d);
+            pv_mark_expr(load32(st + N_B), slot, bound, d);
+        }
+        if k == NK_BLOCK {
+            if pv_walk(load32(st + N_A), slot, bound, d + 1) != 0 {
+                return 1;
+            }
+        }
+        if k == NK_IF {
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+            if pv_walk(load32(load32(st + N_B) + N_A), slot, bound, d + 1) != 0 {
+                return 1;
+            }
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_IF {
+                    if pv_walk(o, slot, bound, d + 1) != 0 {
+                        return 1;
+                    }
+                } else {
+                    if pv_walk(load32(o + N_A), slot, bound, d + 1) != 0 {
+                        return 1;
+                    }
+                }
+            }
+        }
+        if k == NK_WHILE {
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+            if pv_walk(load32(load32(st + N_B) + N_A), slot, bound, d + 1) != 0 {
+                return 1;
+            }
+        }
+        st = load32(st + N_NEXT);
+    }
+    return 0;
+}
+
+fn pv_mark_expr(e: i32, slot: i32, bound: i32, d: i32) {
+    if e == 0 || d > 200 {
+        return;
+    }
+    let k: i32 = load32(e);
+    if k == NK_INDEX {
+        let idx: i32 = load32(e + N_A);
+        let entry: i32 = load32(e + N_C);
+        if load32(idx) == NK_VAR && load32(idx + N_C) == slot && load32(entry + 12) <= bound {
+            store32(idx + N_B, 1);
+        }
+        pv_mark_expr(idx, slot, bound, d + 1);
+        return;
+    }
+    if k == NK_CALL {
+        let a: i32 = load32(e + N_A);
+        while a != 0 {
+            pv_mark_expr(a, slot, bound, d + 1);
+            a = load32(a + N_NEXT);
+        }
+        return;
+    }
+    if k == NK_UNARY || k == NK_CAST {
+        pv_mark_expr(load32(e + N_A), slot, bound, d + 1);
+        return;
+    }
+    if k == NK_BINARY {
+        pv_mark_expr(load32(e + N_A), slot, bound, d + 1);
+        pv_mark_expr(load32(e + N_B), slot, bound, d + 1);
+        return;
+    }
+}
+
+fn pv_mark(st: i32, slot: i32, bound: i32, d: i32) {
+    if d > 200 {
+        return;
+    }
+    while st != 0 {
+        let k: i32 = load32(st);
+        if k == NK_LET || k == NK_ASSIGN || k == NK_PRINT || k == NK_RETURN || k == NK_EXPRSTMT {
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+        }
+        if k == NK_ISTORE {
+            // a store keeps its index bare in N_A and the array entry in N_C, and pv_mark_expr only
+            // marks from an NK_INDEX outward, so the store's own index is marked here
+            let sidx: i32 = load32(st + N_A);
+            if load32(sidx) == NK_VAR && load32(sidx + N_C) == slot && load32(load32(st + N_C) + 12) <= bound {
+                store32(sidx + N_B, 1);
+            }
+            pv_mark_expr(sidx, slot, bound, d);
+            pv_mark_expr(load32(st + N_B), slot, bound, d);
+        }
+        if k == NK_BLOCK {
+            pv_mark(load32(st + N_A), slot, bound, d + 1);
+        }
+        if k == NK_IF {
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+            pv_mark(load32(load32(st + N_B) + N_A), slot, bound, d + 1);
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_IF {
+                    pv_mark(o, slot, bound, d + 1);
+                } else {
+                    pv_mark(load32(o + N_A), slot, bound, d + 1);
+                }
+            }
+        }
+        if k == NK_WHILE {
+            pv_mark_expr(load32(st + N_A), slot, bound, d);
+            pv_mark(load32(load32(st + N_B) + N_A), slot, bound, d + 1);
+        }
+        st = load32(st + N_NEXT);
+    }
+}
+
+fn prove_marks(id: i32) {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return;
+    }
+    let l: i32 = load32(cond + N_A);
+    let r: i32 = load32(cond + N_B);
+    if load32(l) != NK_VAR || load32(r) != NK_INT {
+        return;
+    }
+    let bound64: i64 = load64(r + N_A);
+    if bound64 < 0 || bound64 > 2147483647 {
+        return;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if list_has_let(body) != 0 {
+        return;
+    }
+    let slot: i32 = load32(l + N_C);
+    pv_walk(body, slot, i32(bound64), 0);
+}
+
+// 0.42: `if c { x = a } else { x = b }` where a and b cannot trap is `x = select(a, b, c)`, which has no
+// branch for the processor to predict. select evaluates both values, so an expression that can trap is not
+// selected: a division, a remainder, an array read that can fail its bounds check, or a call would run where
+// the branch would not have run it. As trapfree and select_pair in reference/dwasm/codegen.py.
+fn trapfree(id: i32) -> i32 {
+    let k: i32 = load32(id);
+    if k == NK_INT || k == NK_BOOL || k == NK_FLOAT || k == NK_VAR {
+        return 1;
+    }
+    if k == NK_UNARY {
+        return trapfree(load32(id + N_A));
+    }
+    if k == NK_CAST {
+        let from: i32 = load32(load32(id + N_A) + N_TY);
+        let to: i32 = load32(id + N_C);
+        if (from == TY_I32 && to == TY_I64) || (from == TY_I64 && to == TY_I32) {
+            return trapfree(load32(id + N_A));
+        }
+        return 0;
+    }
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        if (o == OP_DIV || o == OP_REM) && load32(id + N_TY) != TY_F64 {
+            // a divisor that is a constant other than 0 and -1 cannot trap: 0 divides by zero, and -1 can
+            // overflow the smallest integer
+            if cf(load32(id + N_B), 0) == 0 {
+                return 0;
+            }
+            let c: i64 = load64(CF_VAL);
+            if c == 0 || c == 0 - 1 {
+                return 0;
+            }
+            return trapfree(load32(id + N_A));
+        }
+        if trapfree(load32(id + N_A)) == 0 {
+            return 0;
+        }
+        return trapfree(load32(id + N_B));
+    }
+    return 0;
+}
+
+// the single assignment a branch consists of, or 0
+fn branch_assign(b: i32) -> i32 {
+    if b == 0 {
+        return 0;
+    }
+    if load32(b) != NK_BLOCK {
+        return 0;
+    }
+    let st: i32 = load32(b + N_A);
+    if st == 0 {
+        return 0;
+    }
+    if load32(st) != NK_ASSIGN {
+        return 0;
+    }
+    if load32(st + N_NEXT) != 0 {
+        return 0;
+    }
+    return st;
+}
+
+fn select_pair(id: i32) -> i32 {
+    let then_st: i32 = branch_assign(load32(id + N_B));
+    if then_st == 0 {
+        return 0;
+    }
+    let else_st: i32 = branch_assign(load32(id + N_C));
+    if else_st == 0 {
+        return 0;
+    }
+    if load32(then_st + N_B) != load32(else_st + N_B) {
+        return 0;
+    }
+    let a: i32 = load32(then_st + N_A);
+    let b: i32 = load32(else_st + N_A);
+    if load32(a + N_TY) != load32(b + N_TY) {
+        return 0;
+    }
+    if trapfree(a) == 0 || trapfree(b) == 0 {
+        return 0;
+    }
+    tpush(ET_SET, load32(then_st + N_B));
+    tpush(ET_OP, 27);
+    tpush(ET_EXPR, load32(id + N_A));
+    tpush(ET_EXPR, b);
+    tpush(ET_EXPR, a);
+    return 1;
+}
+
+// 0.44: induction-variable strength reduction for array accesses. Inside a loop whose last statement is
+// `x = x + s` with s a positive literal, and whose body assigns x nowhere else, an access `a[c * x + k]`
+// with c a positive literal and k a literal rebuilds the same address arithmetic every iteration. The
+// address is itself an induction variable: it starts at base + (c * x + k) * esize and advances by
+// c * s * esize each iteration. iv_plan finds those accesses, gives each distinct (array, c, k) a pointer
+// local, and marks every index node with the slot in N_NEXT, which no expression uses.
+// The pointer locals are declared after the function's own, so no user local moves.
+
+// how many locals the function declares, so the pointers can be numbered after them
+fn count_lets(st: i32, d: i32) -> i32 {
+    if d > 200 {
+        return 0;
+    }
+    let n: i32 = 0;
+    while st != 0 {
+        let k: i32 = load32(st);
+        if k == NK_LET {
+            n = n + 1;
+        }
+        if k == NK_LET2 {
+            n = n + 2;
+        }
+        if k == NK_BLOCK {
+            n = n + count_lets(load32(st + N_A), d + 1);
+        }
+        if k == NK_IF {
+            n = n + count_lets(load32(load32(st + N_B) + N_A), d + 1);
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_BLOCK {
+                    n = n + count_lets(load32(o + N_A), d + 1);
+                } else {
+                    n = n + count_lets(o, d + 1);
+                }
+            }
+        }
+        if k == NK_WHILE {
+            n = n + count_lets(load32(load32(st + N_B) + N_A), d + 1);
+        }
+        st = load32(st + N_NEXT);
+    }
+    return n;
+}
+
+// 1 when the statements before `stop` assign the name, anywhere inside them
+fn iv_assigns(st: i32, s: i32, e: i32, stop: i32, d: i32) -> i32 {
+    if d > 200 {
+        return 1;
+    }
+    while st != 0 && st != stop {
+        let k: i32 = load32(st);
+        if k == NK_LET || k == NK_ASSIGN {
+            if span_eq(load32(st + N_S), load32(st + N_E), s, e) != 0 {
+                return 1;
+            }
+        }
+        if k == NK_BLOCK {
+            if iv_assigns(load32(st + N_A), s, e, 0, d + 1) != 0 {
+                return 1;
+            }
+        }
+        if k == NK_IF {
+            if iv_assigns(load32(load32(st + N_B) + N_A), s, e, 0, d + 1) != 0 {
+                return 1;
+            }
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_BLOCK {
+                    if iv_assigns(load32(o + N_A), s, e, 0, d + 1) != 0 {
+                        return 1;
+                    }
+                } else {
+                    if iv_assigns(o, s, e, 0, d + 1) != 0 {
+                        return 1;
+                    }
+                }
+            }
+        }
+        if k == NK_WHILE {
+            if iv_assigns(load32(load32(st + N_B) + N_A), s, e, 0, d + 1) != 0 {
+                return 1;
+            }
+        }
+        st = load32(st + N_NEXT);
+    }
+    return 0;
+}
+
+// ---- 0.46: the range of a value inside a loop ----
+// A loop's condition bounds its counter: `while i < B` means i is at most B - 1 inside the body, and
+// `while n > 1` means n is at least 2. With the value the counter was given immediately before the
+// loop, that is an interval, and an interval on the index of an array access is enough to know the
+// access is inside the array without checking it every iteration. The same intervals decide whether
+// a dividend can be negative.
+
+// keep a computed interval only while it stays inside i32, which is all the proof needs
+fn rng_clamp() -> i32 {
+    if load64(S_RLO) < 0 - 2147483648 {
+        return 0;
+    }
+    if load64(S_RHI) > 2147483647 {
+        return 0;
+    }
+    return 1;
+}
+
+fn lit_clear() {
+    store32(S_LITN, 0);
+}
+
+fn lit_set(s: i32, e: i32, v: i64, x: i32) {
+    let n: i32 = load32(S_LITN);
+    let i: i32 = 0;
+    while i < n {
+        if span_eq(load32(S_LITTAB + i * 24), load32(S_LITTAB + i * 24 + 4), s, e) != 0 {
+            store64(S_LITTAB + i * 24 + 8, v);
+            store32(S_LITX + i * 4, x);
+            return;
+        }
+        i = i + 1;
+    }
+    if n < 4 {
+        store32(S_LITTAB + n * 24, s);
+        store32(S_LITTAB + n * 24 + 4, e);
+        store64(S_LITTAB + n * 24 + 8, v);
+        store32(S_LITX + n * 4, x);
+        store32(S_LITN, n + 1);
+    }
+}
+
+// an assignment changes the names an expression reads, so every expression entry goes; the literal
+// entries are about one name each and stay
+fn lit_exprs_clear() {
+    let n: i32 = load32(S_LITN);
+    let i: i32 = 0;
+    let w: i32 = 0;
+    while i < n {
+        if load32(S_LITX + i * 4) == 0 {
+            if w != i {
+                store32(S_LITTAB + w * 24, load32(S_LITTAB + i * 24));
+                store32(S_LITTAB + w * 24 + 4, load32(S_LITTAB + i * 24 + 4));
+                store64(S_LITTAB + w * 24 + 8, load64(S_LITTAB + i * 24 + 8));
+                store32(S_LITX + w * 4, 0);
+            }
+            w = w + 1;
+        }
+        i = i + 1;
+    }
+    store32(S_LITN, w);
+}
+
+fn lit_drop(s: i32, e: i32) {
+    let n: i32 = load32(S_LITN);
+    let i: i32 = 0;
+    while i < n {
+        if span_eq(load32(S_LITTAB + i * 24), load32(S_LITTAB + i * 24 + 4), s, e) != 0 {
+            let j: i32 = i;
+            while j + 1 < n {
+                store32(S_LITTAB + j * 24, load32(S_LITTAB + (j + 1) * 24));
+                store32(S_LITTAB + j * 24 + 4, load32(S_LITTAB + (j + 1) * 24 + 4));
+                store64(S_LITTAB + j * 24 + 8, load64(S_LITTAB + (j + 1) * 24 + 8));
+                store32(S_LITX + j * 4, load32(S_LITX + (j + 1) * 4));
+                j = j + 1;
+            }
+            store32(S_LITN, n - 1);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+fn lit_get(s: i32, e: i32) -> i32 {
+    let n: i32 = load32(S_LITN);
+    let i: i32 = 0;
+    while i < n {
+        if span_eq(load32(S_LITTAB + i * 24), load32(S_LITTAB + i * 24 + 4), s, e) != 0 {
+            store64(S_LITV, load64(S_LITTAB + i * 24 + 8));
+            store32(S_LITVX, load32(S_LITX + i * 4));
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// 1 when an expression is worth remembering as the start of a range: literals, names and the
+// operators that cannot trap or read memory
+fn lit_pure(id: i32, d: i32) -> i32 {
+    if id == 0 || d > 16 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_INT || k == NK_VAR {
+        return 1;
+    }
+    if k == NK_UNARY {
+        return lit_pure(load32(id + N_A), d + 1);
+    }
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        if o == OP_ADD || o == OP_SUB || o == OP_MUL {
+            if lit_pure(load32(id + N_A), d + 1) == 0 {
+                return 0;
+            }
+            return lit_pure(load32(id + N_B), d + 1);
+        }
+    }
+    return 0;
+}
+
+// record what a let or an assignment leaves in a name: a literal, or nothing known
+fn lit_note(st: i32) {
+    let v: i32 = load32(st + N_A);
+    let s: i32 = load32(st + N_S);
+    let e: i32 = load32(st + N_E);
+    lit_exprs_clear();
+    if load32(v) == NK_INT {
+        lit_set(s, e, load64(v + N_A), 0);
+        return;
+    }
+    if lit_pure(v, 0) != 0 {
+        lit_set(s, e, 0, v);
+        return;
+    }
+    lit_drop(s, e);
+}
+
+fn rng_push(s: i32, e: i32, lo: i64, hi: i64) {
+    let n: i32 = load32(S_RN);
+    if n < 8 {
+        store32(S_RSTK + n * 24, s);
+        store32(S_RSTK + n * 24 + 4, e);
+        store64(S_RSTK + n * 24 + 8, lo);
+        store64(S_RSTK + n * 24 + 16, hi);
+        store32(S_RN, n + 1);
+    }
+}
+
+fn rng_pop() {
+    let n: i32 = load32(S_RN);
+    if n > 0 {
+        store32(S_RN, n - 1);
+    }
+}
+
+fn rng_touch(s: i32, e: i32) -> i32 {
+    let i: i32 = load32(S_RN) - 1;
+    while i >= 0 {
+        if span_eq(load32(S_RSTK + i * 24), load32(S_RSTK + i * 24 + 4), s, e) != 0 {
+            return 1;
+        }
+        i = i - 1;
+    }
+    return 0;
+}
+
+// the interval of an expression, in S_RLO and S_RHI; 0 when it is not known
+fn rng_expr(id: i32, d: i32) -> i32 {
+    if id == 0 || d > 100 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_INT {
+        store64(S_RLO, load64(id + N_A));
+        store64(S_RHI, load64(id + N_A));
+        return rng_clamp();
+    }
+    if k == NK_VAR {
+        let i: i32 = load32(S_RN) - 1;
+        while i >= 0 {
+            if span_eq(load32(S_RSTK + i * 24), load32(S_RSTK + i * 24 + 4), load32(id + N_S), load32(id + N_E)) != 0 {
+                store64(S_RLO, load64(S_RSTK + i * 24 + 8));
+                store64(S_RHI, load64(S_RSTK + i * 24 + 16));
+                return 1;
+            }
+            i = i - 1;
+        }
+        return 0;
+    }
+    if k == NK_UNARY {
+        // only a negation has a range here; `!x` is 0 or 1 but this does not model it
+        if load32(id + N_C) != UN_NEG {
+            return 0;
+        }
+        if rng_expr(load32(id + N_A), d + 1) == 0 {
+            return 0;
+        }
+        let lo: i64 = load64(S_RLO);
+        let hi: i64 = load64(S_RHI);
+        store64(S_RLO, 0 - hi);
+        store64(S_RHI, 0 - lo);
+        return rng_clamp();
+    }
+    if k != NK_BINARY {
+        return 0;
+    }
+    let o: i32 = load32(id + N_C);
+    if rng_expr(load32(id + N_A), d + 1) == 0 {
+        return 0;
+    }
+    let alo: i64 = load64(S_RLO);
+    let ahi: i64 = load64(S_RHI);
+    if rng_expr(load32(id + N_B), d + 1) == 0 {
+        return 0;
+    }
+    let blo: i64 = load64(S_RLO);
+    let bhi: i64 = load64(S_RHI);
+    if o == OP_ADD {
+        store64(S_RLO, alo + blo);
+        store64(S_RHI, ahi + bhi);
+        return rng_clamp();
+    }
+    if o == OP_SUB {
+        store64(S_RLO, alo - bhi);
+        store64(S_RHI, ahi - blo);
+        return rng_clamp();
+    }
+    if o == OP_MUL {
+        let p1: i64 = alo * blo;
+        let p2: i64 = alo * bhi;
+        let p3: i64 = ahi * blo;
+        let p4: i64 = ahi * bhi;
+        let lo: i64 = p1;
+        if p2 < lo { lo = p2; }
+        if p3 < lo { lo = p3; }
+        if p4 < lo { lo = p4; }
+        let hi: i64 = p1;
+        if p2 > hi { hi = p2; }
+        if p3 > hi { hi = p3; }
+        if p4 > hi { hi = p4; }
+        store64(S_RLO, lo);
+        store64(S_RHI, hi);
+        return rng_clamp();
+    }
+    return 0;
+}
+
+// the interval a loop's condition gives its counter inside the body, tightened by the literal the
+// counter was given immediately before the loop. Always pushes, so the pop stays balanced.
+fn iv_push_range(loop: i32) {
+    let cv: i32 = load32(loop + N_A);
+    let s: i32 = 0;
+    let e: i32 = 0;
+    let lo: i64 = 0 - 2147483648;
+    let hi: i64 = 2147483647;
+    if load32(cv) == NK_BINARY {
+        let cl: i32 = load32(cv + N_A);
+        let cr: i32 = load32(cv + N_B);
+        let op2: i32 = load32(cv + N_C);
+        if load32(cl) == NK_VAR && load32(cr) == NK_INT {
+            let bv: i64 = load64(cr + N_A);
+            if op2 == OP_LT {
+                s = load32(cl + N_S);
+                e = load32(cl + N_E);
+                hi = bv - 1;
+            }
+            if op2 == OP_LE {
+                s = load32(cl + N_S);
+                e = load32(cl + N_E);
+                hi = bv;
+            }
+            if op2 == OP_GT {
+                s = load32(cl + N_S);
+                e = load32(cl + N_E);
+                lo = bv + 1;
+            }
+            if op2 == OP_GE {
+                s = load32(cl + N_S);
+                e = load32(cl + N_E);
+                lo = bv;
+            }
+        }
+    }
+    store32(S_RCNTS, s);
+    store32(S_RCNTE, e);
+    // `v * v < B` bounds v from both sides without inverting anything: the square is monotone in |v|
+    let cv2: i32 = load32(cv + N_A);
+    let cq: i32 = load32(cv + N_B);
+    let cop: i32 = load32(cv + N_C);
+    if s == 0 && load32(cv) == NK_BINARY && (cop == OP_LT || cop == OP_LE) && load32(cq) == NK_INT {
+        if load32(cv2) == NK_BINARY && load32(cv2 + N_C) == OP_MUL {
+            let va: i32 = load32(cv2 + N_A);
+            let vb: i32 = load32(cv2 + N_B);
+            if load32(va) == NK_VAR && load32(vb) == NK_VAR && span_eq(load32(va + N_S), load32(va + N_E), load32(vb + N_S), load32(vb + N_E)) != 0 {
+                let bound: i64 = load64(cq + N_A);
+                if cop == OP_LT {
+                    bound = bound - 1;
+                }
+                if bound >= 0 && bound <= 2147483647 {
+                    let r: i64 = 0;
+                    while (r + 1) * (r + 1) <= bound {
+                        r = r + 1;
+                    }
+                    s = load32(va + N_S);
+                    e = load32(va + N_E);
+                    lo = 0 - r;
+                    hi = r;
+                }
+            }
+        }
+    }
+    if s != 0 && lit_get(s, e) != 0 {
+        if load32(S_LITVX) != 0 {
+            // an expression the name was given: its range at the loop's entry, from the loops around it
+            if rng_expr(load32(S_LITVX), 0) != 0 && load64(S_RLO) > lo {
+                lo = load64(S_RLO);
+            }
+        } else {
+            if load64(S_LITV) > lo {
+                lo = load64(S_LITV);
+            }
+        }
+    }
+    if hi > 2147483647 {
+        hi = 2147483647;
+    }
+    if lo < 0 - 2147483648 {
+        lo = 0 - 2147483648;
+    }
+    rng_push(s, e, lo, hi);
+    // the body may assign anything, so nothing it or its loop leaves is a known literal outside
+    lit_clear();
+}
+
+// 1 when every value c * x + (the terms) takes while the loop runs is inside an array of `size`
+fn iv_range(c: i32, rn0: i32, nt: i32, size: i32) -> i32 {
+    // the entry iv_push_range pushed for this loop is the top of the stack, and it is the counter's
+    let xi: i32 = load32(S_RN) - 1;
+    if xi < 0 {
+        return 0;
+    }
+    let lo: i64 = load64(S_RSTK + xi * 24 + 8) * i64(c);
+    let hi: i64 = load64(S_RSTK + xi * 24 + 16) * i64(c);
+    let j: i32 = 0;
+    while j < nt {
+        if rng_expr(load32(S_IVR + (rn0 + j) * 4), 0) == 0 {
+            return 0;
+        }
+        lo = lo + load64(S_RLO);
+        hi = hi + load64(S_RHI);
+        j = j + 1;
+    }
+    if lo < 0 || hi >= i64(size) {
+        return 0;
+    }
+    if hi > 2147483647 || lo < 0 - 2147483648 {
+        return 0;
+    }
+    return 1;
+}
+
+// 1 when a term of an index is safe to compute once before the loop: it does not read the counter,
+// it does not read a variable the loop body assigns, and it reads no array and calls nothing
+fn iv_term_ok(id: i32, xslot: i32, d: i32) -> i32 {
+    if id == 0 || d > 200 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    if k == NK_INT {
+        return 1;
+    }
+    if k == NK_VAR {
+        if load32(id + N_C) == xslot {
+            return 0;
+        }
+        if iv_assigns(load32(S_IVBODY), load32(id + N_S), load32(id + N_E), load32(S_IVLAST), 0) != 0 {
+            return 0;
+        }
+        return 1;
+    }
+    if k == NK_UNARY || k == NK_CAST {
+        return iv_term_ok(load32(id + N_A), xslot, d + 1);
+    }
+    if k == NK_BINARY {
+        if iv_term_ok(load32(id + N_A), xslot, d + 1) == 0 {
+            return 0;
+        }
+        return iv_term_ok(load32(id + N_B), xslot, d + 1);
+    }
+    return 0;
+}
+
+fn iv_term(id: i32) {
+    let n: i32 = load32(S_IVRN);
+    if n < 64 {
+        store32(S_IVR + n * 4, id);
+        store32(S_IVRN, n + 1);
+    }
+}
+
+// the coefficient of x in an index, or 0 when the expression is not affine in it: 1 when x is in
+// here (S_IVC holds c, the terms go to S_IVR), 2 when the expression is a term of its own, 0 when
+// it is neither
+fn iv_affine(id: i32, xslot: i32) -> i32 {
+    let k: i32 = load32(id);
+    if k == NK_VAR && load32(id + N_C) == xslot {
+        store32(S_IVC, 1);
+        return 1;
+    }
+    if k == NK_VAR || k == NK_INT {
+        if iv_term_ok(id, xslot, 0) == 0 {
+            return 0;
+        }
+        iv_term(id);
+        return 2;
+    }
+    if k != NK_BINARY {
+        return 0;
+    }
+    let o: i32 = load32(id + N_C);
+    let a: i32 = load32(id + N_A);
+    let b: i32 = load32(id + N_B);
+    if o == OP_MUL {
+        // x * c, c * x, and the same with one more factor of c
+        if load32(a) == NK_VAR && load32(a + N_C) == xslot && load32(b) == NK_INT && load64(b + N_A) > 0 {
+            store32(S_IVC, i32(load64(b + N_A)));
+            return 1;
+        }
+        if load32(b) == NK_VAR && load32(b + N_C) == xslot && load32(a) == NK_INT && load64(a + N_A) > 0 {
+            store32(S_IVC, i32(load64(a + N_A)));
+            return 1;
+        }
+        if load32(a) == NK_BINARY && load32(a + N_C) == OP_MUL && load32(b) == NK_INT && load64(b + N_A) > 0 {
+            let ia: i32 = load32(a + N_A);
+            let ib: i32 = load32(a + N_B);
+            if load32(ia) == NK_VAR && load32(ia + N_C) == xslot && load32(ib) == NK_INT && load64(ib + N_A) > 0 {
+                store32(S_IVC, i32(load64(ib + N_A) * load64(b + N_A)));
+                return 1;
+            }
+            if load32(ib) == NK_VAR && load32(ib + N_C) == xslot && load32(ia) == NK_INT && load64(ia + N_A) > 0 {
+                store32(S_IVC, i32(load64(ia + N_A) * load64(b + N_A)));
+                return 1;
+            }
+        }
+        // a product with no x in it is a term of its own (i * 100, where i is the outer loop's)
+        if iv_term_ok(id, xslot, 0) == 0 {
+            return 0;
+        }
+        iv_term(id);
+        return 2;
+    }
+    if o != OP_ADD {
+        return 0;
+    }
+    let la: i32 = iv_affine(a, xslot);
+    if la == 0 {
+        return 0;
+    }
+    let lb: i32 = iv_affine(b, xslot);
+    if lb == 0 {
+        return 0;
+    }
+    if la == 1 && lb == 1 {
+        return 0;
+    }
+    if la == 1 || lb == 1 {
+        return 1;
+    }
+    return 2;
+}
+
+// walk the loop body, marking each affine access with the slot of its pointer. Returns how many pointers
+// the loop needs and fills S_IVTAB with (slot, step, xslot, c, k, size, base) for each, in the order they
+// are met. S_IVNEXT is the next free slot, S_IVUSED how many this function has taken so far.
+fn iv_mark(st: i32, xslot: i32, stride: i64, d: i32) -> i32 {
+    if d > 200 {
+        return 0;
+    }
+    let added: i32 = 0;
+    while st != 0 {
+        let k: i32 = load32(st);
+        if k == NK_ISTORE {
+            added = added + iv_take(load32(st + N_A), xslot, stride, load32(st + N_C));
+        }
+        if k == NK_LET || k == NK_ASSIGN || k == NK_PRINT || k == NK_EXPRSTMT || k == NK_RETURN {
+            added = added + iv_walk(load32(st + N_A), xslot, stride, d + 1);
+        }
+        if k == NK_BLOCK {
+            added = added + iv_mark(load32(st + N_A), xslot, stride, d + 1);
+        }
+        if k == NK_IF {
+            added = added + iv_walk(load32(st + N_A), xslot, stride, d + 1);
+            added = added + iv_mark(load32(load32(st + N_B) + N_A), xslot, stride, d + 1);
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_BLOCK {
+                    added = added + iv_mark(load32(o + N_A), xslot, stride, d + 1);
+                } else {
+                    added = added + iv_mark(o, xslot, stride, d + 1);
+                }
+            }
+        }
+        st = load32(st + N_NEXT);
+    }
+    return added;
+}
+
+// an expression: look for array reads, and keep walking the operators
+fn iv_walk(id: i32, xslot: i32, stride: i64, d: i32) -> i32 {
+    if id == 0 || d > 200 {
+        return 0;
+    }
+    let k: i32 = load32(id);
+    let added: i32 = 0;
+    if k == NK_INDEX {
+        added = iv_take(load32(id + N_A), xslot, stride, load32(id + N_C));
+    }
+    if k == NK_UNARY || k == NK_BINARY || k == NK_CAST {
+        added = added + iv_walk(load32(id + N_A), xslot, stride, d + 1);
+    }
+    if k == NK_BINARY {
+        added = added + iv_walk(load32(id + N_B), xslot, stride, d + 1);
+    }
+    return added;
+}
+
+// one access: mark it and record its pointer, unless this (array, c, k) already has one
+fn iv_take(index_id: i32, xslot: i32, stride: i64, entry: i32) -> i32 {
+    if index_id == 0 {
+        return 0;
+    }
+    if load32(index_id + N_NEXT) != 0 {
+        return 0;
+    }
+    let rn0: i32 = load32(S_IVRN);
+    if iv_affine(index_id, xslot) == 0 {
+        store32(S_IVRN, rn0);
+        return 0;
+    }
+    let c: i32 = load32(S_IVC);
+    let nt: i32 = load32(S_IVRN) - rn0;
+    let n: i32 = load32(S_IVN);
+    let i: i32 = 0;
+    while i < n {
+        if load32(S_IVTAB + i * 32 + 12) == c && load32(S_IVTAB + i * 32 + 20) == entry && load32(S_IVTAB + i * 32 + 16) == nt {
+            let ts: i32 = load32(S_IVTAB + i * 32 + 28);
+            let j: i32 = 0;
+            let same: i32 = 1;
+            while j < nt {
+                if load32(S_IVR + (ts + j) * 4) != load32(S_IVR + (rn0 + j) * 4) {
+                    same = 0;
+                }
+                j = j + 1;
+            }
+            if same != 0 {
+                store32(index_id + N_NEXT, load32(S_IVTAB + i * 32));
+                store32(S_IVRN, rn0);
+                return 0;
+            }
+        }
+        i = i + 1;
+    }
+    if n >= 8 {
+        store32(S_IVRN, rn0);
+        return 0;
+    }
+    let slot: i32 = load32(S_IVNEXT);
+    store32(S_IVNEXT, slot + 1);
+    store32(S_IVUSED, load32(S_IVUSED) + 1);
+    let size: i32 = load32(entry + 8);
+    let esize: i32 = 4;
+    if size == TY_I8 || size == TY_U8 {
+        esize = 1;
+    } else {
+        if size != TY_I32 {
+            esize = 8;
+        }
+    }
+    let sv: i32 = c * i32(stride) * esize;
+    if load32(S_IVSTEP) != 0 {
+        // 0.61: the step in bytes is v * esize, computed once before the loop into its own local. The
+        // entry is negative, which a literal step never is, so the advance and the init know which
+        let sslot: i32 = load32(S_IVNEXT);
+        store32(S_IVNEXT, sslot + 1);
+        store32(S_IVUSED, load32(S_IVUSED) + 1);
+        sv = 0 - (sslot + 1);
+    }
+    store32(S_IVTAB + n * 32, slot);
+    store32(S_IVTAB + n * 32 + 4, sv);
+    store32(S_IVTAB + n * 32 + 8, xslot);
+    store32(S_IVTAB + n * 32 + 12, c);
+    store32(S_IVTAB + n * 32 + 16, nt);
+    store32(S_IVTAB + n * 32 + 20, entry);
+    store32(S_IVTAB + n * 32 + 24, load32(entry + 12));
+    store32(S_IVTAB + n * 32 + 28, rn0);
+    store32(S_IVN, n + 1);
+    // 0.46: the high bit of the tag says the index range is proved, so the pointer needs no check
+    if iv_range(c, rn0, nt, load32(entry + 12)) != 0 {
+        store32(index_id + N_NEXT, slot + 1073741824);
+    } else {
+        store32(index_id + N_NEXT, slot);
+    }
+    return 1;
+}
+
+// ---- 0.48: a dividend that is known not to be negative needs no sign fixup ----
+// `x / 2^k` and `x % 2^k` for a signed x cost a shift pair and a subtraction to fix up a negative
+// dividend. When the intervals say the dividend cannot be negative at this point, the fixup is not
+// emitted: the remainder is `x & (2^k - 1)` and the quotient is `x >> k`.
+
+// mark the divisions and remainders whose dividend cannot be negative, walking the statements in
+// order. `valid` is 0 once something may have changed a value the intervals are about.
+fn sg_expr(id: i32, valid: i32, d: i32) {
+    if id == 0 || d > 100 {
+        return;
+    }
+    let k: i32 = load32(id);
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        if valid != 0 && (o == OP_DIV || o == OP_REM) && load32(id + N_NEXT) == 0 {
+            let l: i32 = load32(id + N_A);
+            if load32(l) != NK_INT && load32(l) != NK_FLOAT {
+                if rng_expr(l, 0) != 0 {
+                    if load64(S_RLO) >= 0 {
+                        store32(id + N_NEXT, 1);
+                    }
+                }
+            }
+            // 0.50: a dividend the branch's condition proved a multiple of 2^k divides exactly, so a
+            // plain arithmetic shift is the quotient whatever the sign
+            if load32(id + N_NEXT) == 0 && load32(S_EVK) > 0 && load32(l) == NK_VAR {
+                if span_eq(load32(l + N_S), load32(l + N_E), load32(S_EVNS), load32(S_EVNE)) != 0 {
+                    let dv: i32 = load32(id + N_B);
+                    if load32(dv) == NK_INT {
+                        let k: i32 = 0;
+                        let v: i64 = load64(dv + N_A);
+                        while v > 1 && k < 40 {
+                            v = v / 2;
+                            k = k + 1;
+                        }
+                        if v == 1 && k <= load32(S_EVK) {
+                            store32(id + N_NEXT, 2);
+                        }
+                    }
+                }
+            }
+        }
+        sg_expr(load32(id + N_A), valid, d + 1);
+        sg_expr(load32(id + N_B), valid, d + 1);
+        return;
+    }
+    if k == NK_UNARY || k == NK_CAST || k == NK_INDEX {
+        sg_expr(load32(id + N_A), valid, d + 1);
+    }
+}
+
+// 1 when the condition proves its variable a multiple of 2^k in the branch `want` selects (1 the then
+// branch, 0 the else branch), and then it records the name and the exponent in S_EVNS/S_EVNE/S_EVK.
+// `x % 2^k == 0` proves it in the then branch and `x % 2^k != 0` in the else branch; a literal 0 on
+// either side of the comparison reads the same.
+fn sg_even(cv: i32, want: i32) -> i32 {
+    if load32(cv) != NK_BINARY {
+        return 0;
+    }
+    let o: i32 = load32(cv + N_C);
+    if o != OP_EQ && o != OP_NE {
+        return 0;
+    }
+    if (o == OP_EQ && want != 1) || (o == OP_NE && want != 0) {
+        return 0;
+    }
+    let l: i32 = load32(cv + N_A);
+    let r: i32 = load32(cv + N_B);
+    if load32(r) == NK_INT && load64(r + N_A) == 0 {
+    } else {
+        if load32(l) == NK_INT && load64(l + N_A) == 0 {
+            let t: i32 = l;
+            l = r;
+            r = t;
+        } else {
+            return 0;
+        }
+    }
+    if load32(l) != NK_BINARY || load32(l + N_C) != OP_REM {
+        return 0;
+    }
+    let d: i32 = load32(l + N_B);
+    if load32(d) != NK_INT {
+        return 0;
+    }
+    let dv: i64 = load64(d + N_A);
+    if dv < 2 || dv > 1073741824 {
+        return 0;
+    }
+    let k: i32 = 0;
+    let v: i64 = dv;
+    while v > 1 {
+        if v - (v / 2) * 2 != 0 {
+            return 0;
+        }
+        v = v / 2;
+        k = k + 1;
+    }
+    let x: i32 = load32(l + N_A);
+    if load32(x) != NK_VAR {
+        return 0;
+    }
+    store32(S_EVNS, load32(x + N_S));
+    store32(S_EVNE, load32(x + N_E));
+    store32(S_EVK, k);
+    return 1;
+}
+
+fn sg_stmts(st: i32, valid: i32, d: i32) -> i32 {
+    if d > 100 {
+        return 0;
+    }
+    let v: i32 = valid;
+    while st != 0 {
+        let k: i32 = load32(st);
+        if k == NK_LET || k == NK_ASSIGN {
+            sg_expr(load32(st + N_A), v, d + 1);
+            if rng_touch(load32(st + N_S), load32(st + N_E)) != 0 {
+                v = 0;
+            }
+            // a name the branch proved even is not even any more once something assigns it
+            if load32(S_EVK) > 0 && span_eq(load32(st + N_S), load32(st + N_E), load32(S_EVNS), load32(S_EVNE)) != 0 {
+                store32(S_EVK, 0);
+            }
+        }
+        if k == NK_PRINT || k == NK_EXPRSTMT || k == NK_RETURN {
+            sg_expr(load32(st + N_A), v, d + 1);
+        }
+        if k == NK_ISTORE {
+            sg_expr(load32(st + N_A), v, d + 1);
+            sg_expr(load32(st + N_B), v, d + 1);
+        }
+        if k == NK_BLOCK {
+            v = sg_stmts(load32(st + N_A), v, d + 1);
+        }
+        if k == NK_IF {
+            let cv: i32 = load32(st + N_A);
+            sg_expr(cv, v, d + 1);
+            let ksave: i32 = load32(S_EVK);
+            let ssave: i32 = load32(S_EVNS);
+            let esave: i32 = load32(S_EVNE);
+            store32(S_EVK, 0);
+            if v != 0 && sg_even(cv, 1) == 0 {
+                store32(S_EVK, 0);
+            }
+            sg_stmts(load32(load32(st + N_B) + N_A), v, d + 1);
+            store32(S_EVK, 0);
+            store32(S_EVNS, ssave);
+            store32(S_EVNE, esave);
+            if v != 0 && sg_even(cv, 0) == 0 {
+                store32(S_EVK, 0);
+            }
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_BLOCK {
+                    sg_stmts(load32(o + N_A), v, d + 1);
+                } else {
+                    sg_stmts(o, v, d + 1);
+                }
+            }
+            store32(S_EVK, ksave);
+            store32(S_EVNS, ssave);
+            store32(S_EVNE, esave);
+            v = 0;
+        }
+        if k == NK_WHILE {
+            v = 0;
+        }
+        st = load32(st + N_NEXT);
+    }
+    return v;
+}
+
+// ---- 0.49: an access with no pointer whose index range is proved needs no check either ----
+// mark one access whose index range is proved: the mark sits on the index expression, which is
+// where arr_address looks for it, and a tag already there means the access has a pointer
+fn rg_take(ix: i32, entry: i32) {
+    if ix == 0 || load32(ix + N_NEXT) != 0 {
+        return;
+    }
+    if rng_expr(ix, 0) == 0 {
+        return;
+    }
+    if load64(S_RLO) >= 0 && load64(S_RHI) < i64(load32(entry + 12)) {
+        store32(ix + N_NEXT, 1073741824);
+    }
+}
+
+fn rg_expr(id: i32, valid: i32, d: i32) {
+    if id == 0 || d > 100 {
+        return;
+    }
+    let k: i32 = load32(id);
+    if k == NK_INDEX {
+        if valid != 0 {
+            rg_take(load32(id + N_A), load32(id + N_C));
+        }
+        rg_expr(load32(id + N_A), valid, d + 1);
+        return;
+    }
+    if k == NK_UNARY || k == NK_CAST {
+        rg_expr(load32(id + N_A), valid, d + 1);
+        return;
+    }
+    if k == NK_BINARY {
+        rg_expr(load32(id + N_A), valid, d + 1);
+        rg_expr(load32(id + N_B), valid, d + 1);
+    }
+}
+
+fn rg_stmts(st: i32, valid: i32, d: i32) -> i32 {
+    if d > 100 {
+        return 0;
+    }
+    let v: i32 = valid;
+    while st != 0 {
+        let k: i32 = load32(st);
+        if k == NK_LET || k == NK_ASSIGN {
+            rg_expr(load32(st + N_A), v, d + 1);
+            if rng_touch(load32(st + N_S), load32(st + N_E)) != 0 {
+                v = 0;
+            }
+        }
+        if k == NK_PRINT || k == NK_EXPRSTMT || k == NK_RETURN {
+            rg_expr(load32(st + N_A), v, d + 1);
+        }
+        if k == NK_ISTORE {
+            if v != 0 {
+                rg_take(load32(st + N_A), load32(st + N_C));
+            }
+            rg_expr(load32(st + N_A), v, d + 1);
+            rg_expr(load32(st + N_B), v, d + 1);
+        }
+        if k == NK_BLOCK {
+            v = rg_stmts(load32(st + N_A), v, d + 1);
+        }
+        if k == NK_IF {
+            rg_expr(load32(st + N_A), v, d + 1);
+            rg_stmts(load32(load32(st + N_B) + N_A), v, d + 1);
+            let o: i32 = load32(st + N_C);
+            if o != 0 {
+                if load32(o) == NK_BLOCK {
+                    rg_stmts(load32(o + N_A), v, d + 1);
+                } else {
+                    rg_stmts(o, v, d + 1);
+                }
+            }
+            v = 0;
+        }
+        if k == NK_WHILE {
+            v = 0;
+        }
+        st = load32(st + N_NEXT);
+    }
+    return v;
+}
+
+// the loop's plan: 0 when it does not qualify, otherwise the number of pointers, in S_IVTAB
+fn iv_plan(loop: i32) -> i32 {
+    store32(S_IVN, 0);
+    store32(S_IVRN, 0);
+    let body: i32 = load32(load32(loop + N_B) + N_A);
+    if body == 0 {
+        return 0;
+    }
+    let last: i32 = body;
+    while load32(last + N_NEXT) != 0 {
+        last = load32(last + N_NEXT);
+    }
+    if load32(last) != NK_ASSIGN {
+        return 0;
+    }
+    let val: i32 = load32(last + N_A);
+    if load32(val) != NK_BINARY || load32(val + N_C) != OP_ADD {
+        return 0;
+    }
+    let lv: i32 = load32(val + N_A);
+    let rv: i32 = load32(val + N_B);
+    if load32(lv) != NK_VAR {
+        return 0;
+    }
+    if load32(lv + N_C) != load32(last + N_B) {
+        return 0;
+    }
+    store32(S_IVSTEP, 0);
+    let stride: i64 = 0;
+    if load32(rv) == NK_INT {
+        stride = load64(rv + N_A);
+        if stride <= 0 {
+            return 0;
+        }
+    } else {
+        // 0.61: `x = x + v` with v a local the body never writes. v is loop-invariant, so the pointer
+        // can still walk; its step in bytes is computed once before the loop instead of being baked in
+        if load32(rv) != NK_VAR || load32(rv + N_TY) != TY_I32 || load32(rv + N_C) >= GFLAG {
+            return 0;
+        }
+        if load32(rv + N_C) == load32(lv + N_C) {
+            return 0;
+        }
+        if iv_assigns(body, load32(rv + N_S), load32(rv + N_E), last, 0) != 0 {
+            return 0;
+        }
+        store32(S_IVSTEP, load32(rv + N_C) + 1);
+    }
+    if iv_assigns(body, load32(lv + N_S), load32(lv + N_E), last, 0) != 0 {
+        return 0;
+    }
+    let xslot: i32 = load32(lv + N_C);
+    store32(S_IVBODY, body);
+    store32(S_IVLAST, last);
+    return iv_mark(body, xslot, stride, 0);
+}
+
+fn em_stmt(id: i32) {
+    let k: i32 = load32(id);
+    dv_reset();
+    if stmt_inline(id) {
+        return;
+    }
+    if k == NK_LET2 {
+        // 0.57: two results come back with the second on top, so the second name is set first
+        let value: i32 = load32(id + N_A);
+        let fn_node: i32 = load32(value + N_C);
+        let r2: i32 = load32(fn_node + N_C) / 256;
+        let r1: i32 = load32(fn_node + N_C) % 256;
+        // popped last to first: value, set the second name, set the first name, then the two
+        // declarations in slot order
+        tpush(ET_LITCLR, 0);
+        tpush(ET_LTY, r2);
+        tpush(ET_LTY, r1);
+        tpush(ET_SET, load32(id + N_B));
+        tpush(ET_SET, load32(id + N_C));
+        tpush(ET_EXPR, value);
+        return;
+    }
+    if k == NK_LET {
+        let value: i32 = load32(id + N_A);
+        lit_note(id);
+        tpush(ET_SET, load32(id + N_B));
+        tpush(ET_LTY, load32(value + N_TY));
+        tpush(ET_EXPR, value);
+        return;
+    }
+    if k == NK_ASSIGN {
+        lit_note(id);
+        tpush(ET_SET, load32(id + N_B));
+        tpush(ET_EXPR, load32(id + N_A));
+        return;
+    }
+    if k == NK_ISTORE {
+        tpush(ET_ASTORE, id);
+        tpush(ET_EXPR, load32(id + N_B));
+        tpush(ET_AADDR, id);
+        // 0.44: an access the loop walks with a pointer pushes no index; arr_address pushes the pointer
+        if load32(load32(id + N_A) + N_NEXT) == 0 || load32(load32(id + N_A) + N_NEXT) == 1073741824 {
+            tpush(ET_EXPR, load32(id + N_A));
+        }
+        return;
+    }
+    if k == NK_PRINT {
+        let value: i32 = load32(id + N_A);
+        if load32(value + N_TY) == TY_I32 {
+            tpush(ET_CALL, load32(S_IMPORTS) + 2);
+        } else {
+            tpush(ET_CALL, load32(S_IMPORTS) + 1);
+        }
+        tpush(ET_EXPR, value);
+        return;
+    }
+    if k == NK_RETURN {
+        let value: i32 = load32(id + N_A);
+        let value2: i32 = load32(id + N_B);
+        // 0.58: `return f(...)` where f has this function's result types is one return_call
+        if load32(id + N_C) == 1 && load32(value) == NK_CALL {
+            let callee: i32 = load32(value + N_C);
+            tpush(ET_TCALL, load32(S_FIRSTUSER) + load32(callee + N_TY));
+            tpush(ET_ARGS, load32(value + N_A));
+            return;
+        }
+        tpush(ET_OP, 15);
+        if value2 != 0 {
+            tpush(ET_EXPR, value2);
+            tpush(ET_EXPR, value);
+            return;
+        }
+        if value != 0 {
+            tpush(ET_EXPR, value);
+        }
+        return;
+    }
+    if k == NK_IF {
+        // 0.56: a chain of `x == literal` comparisons on one name is one br_table
+        if switch_chain(id) != 0 {
+            return;
+        }
+        // 0.47: whatever a branch leaves in a name holds only on that path
+        tpush(ET_LITCLR, 0);
+        // an if on a literal emits only the branch that runs (0.33)
+        let cond: i32 = load32(id + N_A);
+        if load32(cond) == NK_INT {
+            let then_list: i32 = load32(load32(id + N_B) + N_A);
+            let other: i32 = load32(id + N_C);
+            if load64(cond + N_A) != 0 {
+                if other == 0 || !list_has_let(other) {
+                    tpush(ET_STMTS, then_list);
+                    return;
+                }
+            } else {
+                if !list_has_let(then_list) {
+                    if other != 0 {
+                        if load32(other) == NK_BLOCK {
+                            tpush(ET_STMTS, load32(other + N_A));
+                        } else {
+                            tpush(ET_STMT, other);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        if select_pair(id) == 1 {
+            return;
+        }
+        tpush(ET_OP, 11);
+        let other: i32 = load32(id + N_C);
+        if other != 0 {
+            if load32(other) == NK_BLOCK {
+                tpush(ET_STMTS, load32(other + N_A));
+            } else {
+                tpush(ET_STMT, other);
+            }
+            tpush(ET_OP, 5);
+        }
+        tpush(ET_STMTS, load32(load32(id + N_B) + N_A));
+        tpush(ET_OP, 64);
+        tpush(ET_OP, 4);
+        tpush(ET_EXPR, load32(id + N_A));
+        return;
+    }
+    if k == NK_WHILE {
+        // 0.52: a loop that zeroes a run of an array becomes one memory.fill, tried before anything
+        // else in the loop path pushes state that would then have to be popped
+        if fill_loop(id) != 0 {
+            return;
+        }
+        if copy_loop(id) != 0 {
+            return;
+        }
+        // 0.67: a byte-array count becomes an i8x16 compare, a byte-array sum a widening reduction
+        if simd_byte_count(id) != 0 {
+            return;
+        }
+        if simd_byte_sum(id) != 0 {
+            return;
+        }
+        // 0.68: element-wise f64 arithmetic becomes f64x2
+        if simd_f64_elem(id) != 0 {
+            return;
+        }
+        // 0.68: the three-point f64 stencil becomes f64x2
+        if simd_f64_stencil(id) != 0 {
+            return;
+        }
+        // 0.55: a sum over a stride-1 i32 array becomes an i32x4 reduction
+        if simd_loop(id) != 0 {
+            return;
+        }
+        // a loop that never runs emits nothing, unless its body declares a local (0.33)
+        let wc: i32 = load32(id + N_A);
+        if load32(wc) == NK_INT && load64(wc + N_A) == 0 {
+            if !list_has_let(load32(load32(id + N_B) + N_A)) {
+                return;
+            }
+        }
+        // 0.34: an invariant expression in the body is computed once, before the loop, and the
+        // body reads it back. Tasks pop last in, first out, so they are pushed in the reverse of
+        // the order they must appear in: the hoist first, then the block and loop opcodes.
+        let wb: i32 = load32(load32(id + N_B) + N_A);
+        prove_marks(id);
+        // 0.46: the counter's range inside the body, for the pointer proofs and the sign proofs
+        iv_push_range(id);
+        let pn: i32 = iv_plan(id);
+        // 0.48: the divisions and remainders in the body whose dividend cannot be negative
+        sg_stmts(wb, 1, 0);
+        // 0.49: the accesses whose index range is proved, pointer or not
+        rg_stmts(wb, 1, 0);
+        let hn: i32 = hoist_find(wb, wb);
+        tpush(ET_OP, 11);
+        tpush(ET_OP, 11);
+        tpush(ET_ULEB, 0);
+        tpush(ET_OP, 12);
+        // 0.44: the pointer advances at the end of the body, before the branch back, and the slot and the
+        // step are baked into the tasks so a nested loop cannot disturb them
+        let pi: i32 = pn - 1;
+        while pi >= 0 {
+            let psv: i32 = load32(S_IVTAB + pi * 32 + 4);
+            tpush(ET_SET, load32(S_IVTAB + pi * 32));
+            tpush(ET_OP, 106);
+            if psv < 0 {
+                // 0.61: the step in bytes is in its own local, computed before the loop
+                tpush(ET_TGET, 0 - psv - 1);
+            } else {
+                tpush(ET_I32, psv);
+            }
+            tpush(ET_TGET, load32(S_IVTAB + pi * 32));
+            pi = pi - 1;
+        }
+        tpush(ET_IVPOP, 0);
+        tpush(ET_STMTS, load32(load32(id + N_B) + N_A));
+        tpush(ET_ULEB, 1);
+        tpush(ET_OP, 13);
+        // 0.51: the branch is taken on the condition being false. When the condition is a comparison of
+        // two integers, the inverse comparison says that directly, so the `i32.eqz` that would invert it
+        // is not emitted: one instruction fewer in every iteration of every loop.
+        let cc: i32 = load32(id + N_A);
+        let cinv: i32 = 0;
+        if load32(cc) == NK_BINARY {
+            let co: i32 = load32(cc + N_C);
+            let cty: i32 = load32(load32(cc + N_A) + N_TY);
+            let iop: i32 = 0;
+            if co == OP_EQ { iop = OP_NE; }
+            if co == OP_NE { iop = OP_EQ; }
+            if co == OP_LT { iop = OP_GE; }
+            if co == OP_GE { iop = OP_LT; }
+            if co == OP_GT { iop = OP_LE; }
+            if co == OP_LE { iop = OP_GT; }
+            if iop != 0 && (cty == TY_I32 || cty == TY_I64) {
+                tpush(ET_OP, binop(cty, iop));
+                tpush(ET_EXPR, load32(cc + N_B));
+                tpush(ET_EXPR, load32(cc + N_A));
+                cinv = 1;
+            }
+        }
+        if cinv == 0 {
+            tpush(ET_OP, 69);
+            tpush(ET_EXPR, load32(id + N_A));
+        }
+        tpush(ET_OP, 64);
+        tpush(ET_OP, 3);
+        tpush(ET_OP, 64);
+        tpush(ET_OP, 2);
+        // one temporary each, computed before the loop; S_HCUR names the entry being written so
+        // em_expr does not read it back instead of emitting it
+        tpush(ET_HCUR, -1);
+        let hi2: i32 = hn - 1;
+        while hi2 >= 0 {
+            tpush(ET_SET, load32(S_TMP) + 2 + hi2);
+            tpush(ET_EXPR, load32(S_HLIST + hi2 * 8));
+            tpush(ET_HCUR, hi2);
+            hi2 = hi2 - 1;
+        }
+        // 0.44: the pointer starts at base + (c * x + k) * esize. Pushed last so it is emitted first,
+        // before the block, which is where the loop's own opcodes begin.
+        let pj: i32 = pn - 1;
+        while pj >= 0 {
+            let pc: i32 = load32(S_IVTAB + pj * 32 + 12);
+            let pnt: i32 = load32(S_IVTAB + pj * 32 + 16);
+            let pts: i32 = load32(S_IVTAB + pj * 32 + 28);
+            let pentry: i32 = load32(S_IVTAB + pj * 32 + 20);
+            let psize: i32 = 4;
+            if load32(pentry + 8) != TY_I32 {
+                psize = 8;
+            }
+            // 0.61: the step in bytes of a variable step, once, before the loop
+            let psv2: i32 = load32(S_IVTAB + pj * 32 + 4);
+            if psv2 < 0 {
+                tpush(ET_SET, 0 - psv2 - 1);
+                tpush(ET_OP, 108);
+                tpush(ET_I32, psize);
+                tpush(ET_TGET, load32(S_IVSTEP) - 1);
+            }
+            tpush(ET_SET, load32(S_IVTAB + pj * 32));
+            tpush(ET_OP, 106);
+            tpush(ET_I32, band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(pentry + 16));
+            tpush(ET_OP, 108);
+            tpush(ET_I32, psize);
+            let ptj: i32 = pnt - 1;
+            while ptj >= 0 {
+                tpush(ET_OP, 106);
+                tpush(ET_EXPR, load32(S_IVR + (pts + ptj) * 4));
+                ptj = ptj - 1;
+            }
+            tpush(ET_OP, 108);
+            tpush(ET_I32, pc);
+            tpush(ET_TGET, load32(S_IVTAB + pj * 32 + 8));
+            pj = pj - 1;
+        }
+        return;
+    }
+    if k == NK_EXPRSTMT {
+        let value: i32 = load32(id + N_A);
+        // 0.57: a two-result call on its own drops both
+        if load32(value) == NK_CALL && load32(value + N_C) != 0 && load32(load32(value + N_C) + N_C) / 256 != 0 {
+            tpush(ET_OP, 26);
+            tpush(ET_OP, 26);
+            tpush(ET_EXPR, value);
+            return;
+        }
+        if load32(value + N_TY) != TY_VOID {
+            tpush(ET_OP, 26);
+        }
+        tpush(ET_EXPR, value);
+        return;
+    }
+    if k == NK_BLOCK {
+        tpush(ET_STMTS, load32(id + N_A));
+        return;
+    }
+}
+
+// a node with no children is written at once
+fn em_leaf(id: i32) {
+    let k: i32 = load32(id);
+    if k == NK_INT {
+        if load32(id + N_TY) == TY_I32 {
+            i32_const(i32(load64(id + N_A)));
+        } else {
+            i64_const(load64(id + N_A));
+        }
+        return;
+    }
+    if k == NK_FLOAT {
+        let p: i32 = load32(B_BODY);
+        if p + 9 > BODY_END {
+            fail(SRC, "the program is too large for this compiler");
+        }
+        store8(p, 68);
+        store64(p + 1, load64(id + N_A));
+        store32(B_BODY, p + 9);
+        return;
+    }
+    if k == NK_BOOL {
+        i32_const(load32(id + N_A));
+        return;
+    }
+    local_get(load32(id + N_C));
+}
+
+// Constant folding (0.21). cf answers 1 and leaves the value, wrapped to the type of the node and sign extended
+// to i64, in CF_VAL when the expression is built only from integer literals, unary - and !, and binary operators
+// other than && and ||. A division or remainder by zero or of the minimum value by -1 is never folded, so the
+// trap stays in the program. Past a depth of 40 it answers 0 and the expression is emitted as before.
+fn cf_wrap(ty: i32, v: i64) -> i64 {
+    if ty == TY_I32 {
+        return i64(i32(v));
+    }
+    return v;
+}
+
+fn cf(id: i32, d: i32) -> i32 {
+    let k: i32 = load32(id);
+    if k == NK_INT {
+        let ty: i32 = load32(id + N_TY);
+        if ty != TY_I32 && ty != TY_I64 {
+            return 0;
+        }
+        store64(CF_VAL, cf_wrap(ty, load64(id + N_A)));
+        return 1;
+    }
+    if d > 40 {
+        return 0;
+    }
+    if k == NK_UNARY {
+        let ty: i32 = load32(id + N_TY);
+        if ty != TY_I32 && ty != TY_I64 {
+            return 0;
+        }
+        if cf(load32(id + N_A), d + 1) == 0 {
+            return 0;
+        }
+        let v: i64 = load64(CF_VAL);
+        if load32(id + N_C) == UN_NOT {
+            if v == 0 {
+                store64(CF_VAL, 1);
+            } else {
+                store64(CF_VAL, 0);
+            }
+            return 1;
+        }
+        store64(CF_VAL, cf_wrap(ty, 0 - v));
+        return 1;
+    }
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        if o == OP_AND || o == OP_OR {
+            return 0;
+        }
+        let left: i32 = load32(id + N_A);
+        let right: i32 = load32(id + N_B);
+        let ty: i32 = load32(left + N_TY);
+        if ty != TY_I32 && ty != TY_I64 {
+            return 0;
+        }
+        if cf(left, d + 1) == 0 {
+            return 0;
+        }
+        let a: i64 = cf_wrap(ty, load64(CF_VAL));
+        if cf(right, d + 1) == 0 {
+            return 0;
+        }
+        let b: i64 = cf_wrap(ty, load64(CF_VAL));
+        let r: i64 = 0;
+        if o == OP_EQ { if a == b { r = 1; } store64(CF_VAL, r); return 1; }
+        if o == OP_NE { if a != b { r = 1; } store64(CF_VAL, r); return 1; }
+        if o == OP_LT { if a < b { r = 1; } store64(CF_VAL, r); return 1; }
+        if o == OP_GT { if a > b { r = 1; } store64(CF_VAL, r); return 1; }
+        if o == OP_LE { if a <= b { r = 1; } store64(CF_VAL, r); return 1; }
+        if o == OP_GE { if a >= b { r = 1; } store64(CF_VAL, r); return 1; }
+        if o == OP_ADD { store64(CF_VAL, cf_wrap(ty, a + b)); return 1; }
+        if o == OP_SUB { store64(CF_VAL, cf_wrap(ty, a - b)); return 1; }
+        if o == OP_MUL { store64(CF_VAL, cf_wrap(ty, a * b)); return 1; }
+        if b == 0 {
+            return 0;
+        }
+        if b == 0 - 1 {
+            if ty == TY_I32 && a == 0 - 2147483647 - 1 {
+                return 0;
+            }
+            if ty == TY_I64 && a == 0 - 9223372036854775807 - 1 {
+                return 0;
+            }
+        }
+        if o == OP_DIV { store64(CF_VAL, cf_wrap(ty, a / b)); return 1; }
+        if o == OP_REM { store64(CF_VAL, cf_wrap(ty, a % b)); return 1; }
+        return 0;
+    }
+    return 0;
+}
+
+// Strength reduction (0.24): x / 2^k and x % 2^k for a variable x and a literal power of two, signed, with shifts.
+// x is read more than once, so it must be a variable. log2_exact answers k when c is 2^k with 1 <= k, else 0.
+fn log2_exact(c: i64, bits: i32) -> i32 {
+    let p: i64 = 2;
+    let k: i32 = 1;
+    while p < c && k < bits - 2 {
+        p = p * 2;
+        k = k + 1;
+    }
+    if p == c && k < bits - 1 {
+        return k;
+    }
+    return 0;
+}
+
+fn cst(ty: i32, v: i32) {
+    if ty == TY_I32 {
+        i32_const(v);
+    } else {
+        i64_const(i64(v));
+    }
+}
+
+// 0.28: the dividend may be any expression. It is evaluated once and kept in the temporary
+// local (local.tee), and the repeats read it back (local.get), so `(a + b) / 2` is reduced too.
+// The dividend is read twice for a division and three times for a remainder, and the tasks are
+// pushed last first, so the stack pops in output order.
+fn em_pow2(o: i32, left: i32, k: i32) {
+    let ty: i32 = load32(left + N_TY);
+    let bits: i32 = 32;
+    let shl: i32 = 116;
+    let shrs: i32 = 117;
+    let shru: i32 = 118;
+    let add: i32 = 106;
+    let sub: i32 = 107;
+    let ctask: i32 = ET_I32;
+    if ty == TY_I64 {
+        bits = 64;
+        shl = 134;
+        shrs = 135;
+        shru = 136;
+        add = 124;
+        sub = 125;
+        ctask = ET_I64;
+    }
+    let isvar: i32 = load32(left) == NK_VAR;
+    // the i32 temporary is the first local after the parameters, the i64 one is the second
+    let tmp: i32 = load32(S_TMP);
+    if ty == TY_I64 {
+        tmp = tmp + 1;
+    }
+    // the remainder's tail is written last, so it is pushed first
+    if o == OP_REM {
+        tpush(ET_OP, sub);
+        tpush(ET_OP, shl);
+        tpush(ctask, k);
+    }
+    tpush(ET_OP, shrs);
+    tpush(ctask, k);
+    tpush(ET_OP, add);
+    tpush(ET_OP, shru);
+    tpush(ctask, bits - k);
+    tpush(ET_OP, shrs);
+    tpush(ctask, bits - 1);
+    if isvar != 0 {
+        tpush(ET_EXPR, left);
+        tpush(ET_EXPR, left);
+        if o == OP_REM {
+            tpush(ET_EXPR, left);
+        }
+    } else {
+        tpush(ET_TGET, tmp);
+        if o == OP_REM {
+            tpush(ET_TGET, tmp);
+        }
+        tpush(ET_TEE, tmp);
+        tpush(ET_EXPR, left);
+    }
+    return;
+}
+
+// ---- 0.60: one quotient for a division and a remainder of the same name ----
+// `x / d + x % d` and `(x / d) * (x % d)` for a constant d compute the same quotient twice, and since 0.59
+// a quotient is a dozen instructions. The first one leaves it in the i32 temporary local and the second
+// reads it back. Only a name is shared, and only a local one: a call cannot change a local, so the value
+// still holds when the second use runs. That temporary is also where 0.28 keeps a dividend, 0.36 a
+// commoned pair and the index of an array access, so each of those drops the entry, and so does a branch,
+// which may skip the store. One entry per statement, dropped at the start of the next.
+fn dv_reset() {
+    store32(S_DVST, 0);
+}
+
+// 1 when the quotient of this name by this divisor is already in the temporary local
+fn dv_hit(pl: i32, d: i32) -> i32 {
+    if load32(S_DVST) != 1 {
+        return 0;
+    }
+    if load32(S_DVD) != d {
+        return 0;
+    }
+    if load32(pl) != NK_VAR || load32(pl + N_C) >= GFLAG {
+        return 0;
+    }
+    if load32(S_DVQ) != load32(pl + N_C) {
+        return 0;
+    }
+    return 1;
+}
+
+// 1 when the quotient this call is about to compute may be kept for a later use
+fn dv_keep(pl: i32, d: i32) -> i32 {
+    if load32(S_DVST) != 0 {
+        return 0;
+    }
+    if load32(pl) != NK_VAR || load32(pl + N_C) >= GFLAG {
+        return 0;
+    }
+    store32(S_DVST, 1);
+    store32(S_DVQ, load32(pl + N_C));
+    store32(S_DVD, d);
+    return 1;
+}
+
+// ---- 0.59: a divisor that is a constant but not a power of two ----
+// `x / d` for a constant d is a multiply by a magic number and a shift, the way a C compiler does it,
+// instead of i32.div_s, which an engine may lower to a call into a helper. The magic number and the
+// shift are Hacker's Delight's, magic.c, for a positive divisor, worked here in i64 so a doubling
+// cannot overflow: every value there is non-negative, so the signed divide is the unsigned one. The
+// quotient is mulhs(x, M), then q += x when M is negative, then q >>= s, then q -= x >> 31: mulhs
+// rounds down and a division here truncates toward zero, so a negative dividend needs one added back.
+// A negative divisor is the positive one with the quotient negated, and its remainder needs no
+// negation, because x - q*dm keeps the sign of x. Holds for every divisor from 2 to 30000 and 200000
+// more up to 2^31-1, at the boundaries of the range and across small dividends: verify/divconst.py.
+fn magic_num(dm: i64) {
+    let t: i64 = 2147483648;
+    let anc: i64 = t - 1 - t % dm;
+    let p: i64 = 31;
+    let q1: i64 = t / anc;
+    let r1: i64 = t - q1 * anc;
+    let q2: i64 = t / dm;
+    let r2: i64 = t - q2 * dm;
+    let go: i32 = 1;
+    while go != 0 {
+        p = p + 1;
+        q1 = 2 * q1;
+        r1 = 2 * r1;
+        if r1 >= anc {
+            q1 = q1 + 1;
+            r1 = r1 - anc;
+        }
+        q2 = 2 * q2;
+        r2 = 2 * r2;
+        if r2 >= dm {
+            q2 = q2 + 1;
+            r2 = r2 - dm;
+        }
+        let delta: i64 = dm - r2;
+        go = 0;
+        if q1 < delta {
+            go = 1;
+        }
+        if q1 == delta && r1 == 0 {
+            go = 1;
+        }
+    }
+    let m: i64 = q2 + 1;
+    if m >= t {
+        m = m - 2 * t;
+    }
+    store32(S_MAGM, i32(m));
+    store32(S_MAGS, i32(p - 32));
+}
+
+// the dividend once more: from the temporary local when it was kept there, from its own code when it is a name
+fn dx(isvar: i32, left: i32, tmp: i32) {
+    if isvar != 0 {
+        tpush(ET_EXPR, left);
+    } else {
+        tpush(ET_TGET, tmp);
+    }
+}
+
+// the tasks are pushed last first, so the stack pops in output order
+fn em_divconst(o: i32, left: i32, d: i32, nonneg: i32, reuse: i32, rec: i32) {
+    let dm: i64 = i64(d);
+    if dm < 0 {
+        dm = 0 - dm;
+    }
+    let qtmp: i32 = load32(S_TMP);
+    // the quotient is already in the temporary local: a division reads it, a remainder reads it and
+    // multiplies it back out
+    if reuse != 0 {
+        if o == OP_REM {
+            tpush(ET_OP, 107);
+            tpush(ET_OP, 108);
+            tpush(ET_I32, i32(dm));
+            tpush(ET_TGET, qtmp);
+            tpush(ET_EXPR, left);
+        } else {
+            if d < 0 {
+                tpush(ET_OP, 107);
+            }
+            tpush(ET_TGET, qtmp);
+            if d < 0 {
+                tpush(ET_I32, 0);
+            }
+        }
+        return;
+    }
+    magic_num(dm);
+    let m: i32 = load32(S_MAGM);
+    let s: i32 = load32(S_MAGS);
+    let isvar: i32 = load32(left) == NK_VAR;
+    let tmp: i32 = load32(S_TMP);
+    if o == OP_REM {
+        tpush(ET_OP, 107);
+        tpush(ET_OP, 108);
+        tpush(ET_I32, i32(dm));
+    }
+    if d < 0 && o == OP_DIV {
+        tpush(ET_OP, 107);
+    }
+    if rec != 0 {
+        tpush(ET_TEEKEEP, qtmp);
+    }
+    if nonneg == 0 {
+        tpush(ET_OP, 107);
+        tpush(ET_OP, 117);
+        tpush(ET_I32, 31);
+        dx(isvar, left, tmp);
+    }
+    if s > 0 {
+        tpush(ET_OP, 117);
+        tpush(ET_I32, s);
+    }
+    if m < 0 {
+        tpush(ET_OP, 106);
+        dx(isvar, left, tmp);
+    }
+    tpush(ET_OP, 167);
+    tpush(ET_OP, 135);
+    tpush(ET_I64, 32);
+    tpush(ET_OP, 126);
+    tpush(ET_I64, m);
+    tpush(ET_OP, 172);
+    if o == OP_REM {
+        dx(isvar, left, tmp);
+    }
+    if isvar == 0 {
+        tpush(ET_TEE, tmp);
+    }
+    tpush(ET_EXPR, left);
+    if d < 0 && o == OP_DIV {
+        tpush(ET_I32, 0);
+    }
+}
+
+// 0.59: the mark the sign walk leaves on a division or a remainder: 1 when the dividend cannot be
+// negative, 2 when it is a multiple of the divisor, 0 when there is none. N_NEXT is also the link of a
+// call's argument chain, so only those two values count as a mark: a link is a node address, never 1 or 2.
+// Reading it as "anything but zero" miscompiled `band(b / 16, 255)`, where the division is the first of
+// two arguments: its link was taken for a proof and the dividend's sign fixup was dropped.
+fn sg_mark(id: i32) -> i32 {
+    let m: i32 = load32(id + N_NEXT);
+    if m == 1 {
+        return 1;
+    }
+    if m == 2 {
+        return 2;
+    }
+    return 0;
+}
+
+fn em_expr(id: i32) {
+    let k: i32 = load32(id);
+    // 0.34/0.40: the loop body reads a hoisted expression from its own temporary local; the entry
+    // being emitted right now (S_HCUR) is written, not read
+    let hi: i32 = 0;
+    while hi < load32(S_HN) {
+        if load32(S_HLIST + hi * 8) == id && hi != load32(S_HCUR) {
+            local_get(load32(S_TMP) + 2 + hi);
+            return;
+        }
+        hi = hi + 1;
+    }
+    if k == NK_UNARY || k == NK_BINARY {
+        if cf(id, 0) == 1 {
+            if load32(id + N_TY) == TY_I32 {
+                i32_const(i32(load64(CF_VAL)));
+            } else {
+                i64_const(load64(CF_VAL));
+            }
+            return;
+        }
+    }
+    if (k < NK_LEAF_END) {
+        em_leaf(id);
+        return;
+    }
+    if k == NK_BINARY {
+        let po: i32 = load32(id + N_C);
+        let pl: i32 = load32(id + N_A);
+        // 0.42: `(x % 2^k) == 0` is `(x & (2^k-1)) == 0`, and the same for !=. The two agree on being zero for every
+        // x, negative ones included, because x % 2^k is zero exactly when the low k bits of x are zero, so the sign of
+        // the remainder never matters here. The mask has to fit the task argument, so k stops at 30.
+        if (po == OP_EQ || po == OP_NE) && load32(pl) == NK_BINARY && load32(pl + N_C) == OP_REM {
+            let dvd: i32 = load32(pl + N_A);
+            let dty: i32 = load32(dvd + N_TY);
+            if (dty == TY_I32 || dty == TY_I64) && (load32(dvd) == NK_VAR || load32(dvd) >= NK_LEAF_END) {
+                let zright: i32 = 0;
+                if cf(load32(id + N_B), 0) == 1 {
+                    if load64(CF_VAL) == 0 {
+                        zright = 1;
+                    }
+                }
+                if zright == 1 {
+                    if cf(load32(pl + N_B), 0) == 1 {
+                        let dbits: i32 = 32;
+                        let band: i32 = 113;
+                        let eqz: i32 = 69;
+                        let ctask: i32 = ET_I32;
+                        if dty == TY_I64 {
+                            dbits = 64;
+                            band = 131;
+                            eqz = 80;
+                            ctask = ET_I64;
+                        }
+                        let pk: i32 = log2_exact(load64(CF_VAL), dbits);
+                        if pk > 0 && pk <= 30 {
+                            let mask: i32 = 1;
+                            let mi: i32 = 0;
+                            while mi < pk {
+                                mask = mask * 2;
+                                mi = mi + 1;
+                            }
+                            mask = mask - 1;
+                            if po == OP_NE {
+                                tpush(ET_OP, 69);
+                            }
+                            tpush(ET_OP, eqz);
+                            tpush(ET_OP, band);
+                            tpush(ctask, mask);
+                            tpush(ET_EXPR, dvd);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        // 0.29: any dividend that is not a literal is reduced; the temporary is i32 or i64 to match it
+        if (po == OP_DIV || po == OP_REM) && (load32(pl) == NK_VAR || load32(pl) >= NK_LEAF_END) {
+            let pty: i32 = load32(pl + N_TY);
+            if pty == TY_I32 || pty == TY_I64 {
+                if cf(load32(id + N_B), 0) == 1 {
+                    let pbits: i32 = 32;
+                    if pty == TY_I64 {
+                        pbits = 64;
+                    }
+                    let pk: i32 = log2_exact(load64(CF_VAL), pbits);
+                    if pk > 0 {
+                        // 0.48: a dividend that cannot be negative needs no sign fixup
+                        let mk: i32 = sg_mark(id);
+                        if mk != 0 {
+                            let mbits: i32 = 32;
+                            let mband: i32 = 113;
+                            let mshru: i32 = 118;
+                            // 0.50: an even dividend can be negative, so the shift is arithmetic
+                            if mk == 2 {
+                                mshru = 117;
+                            }
+                            let mctask: i32 = ET_I32;
+                            if pty == TY_I64 {
+                                mbits = 64;
+                                mband = 131;
+                                mshru = 136;
+                                mctask = ET_I64;
+                                if mk == 2 {
+                                    mshru = 135;
+                                }
+                            }
+                            if po == OP_REM {
+                                let mask: i32 = 1;
+                                let mi: i32 = 0;
+                                while mi < pk {
+                                    mask = mask * 2;
+                                    mi = mi + 1;
+                                }
+                                mask = mask - 1;
+                                tpush(ET_OP, mband);
+                                tpush(mctask, mask);
+                            } else {
+                                tpush(ET_OP, mshru);
+                                tpush(mctask, pk);
+                            }
+                            tpush(ET_EXPR, pl);
+                            return;
+                        }
+                        em_pow2(po, pl, pk);
+                        return;
+                    }
+                }
+            }
+        }
+        // 0.59: a division or remainder by a constant that is not a power of two is the magic multiply.
+        // The dividend is any expression or name, never a literal, which is folded before this point.
+        if (po == OP_DIV || po == OP_REM) && (load32(pl) == NK_VAR || load32(pl) >= NK_LEAF_END) {
+            if load32(pl + N_TY) == TY_I32 && cf(load32(id + N_B), 0) == 1 {
+                let dv: i64 = load64(CF_VAL);
+                let dm: i64 = dv;
+                if dm < 0 {
+                    dm = 0 - dm;
+                }
+                if dm >= 2 && dm <= 2147483647 {
+                    let reuse: i32 = dv_hit(pl, i32(dv));
+                    let rec: i32 = 0;
+                    if reuse == 0 {
+                        dv_reset();
+                        rec = dv_keep(pl, i32(dv));
+                    }
+                    em_divconst(po, pl, i32(dv), sg_mark(id) == 1, reuse, rec);
+                    return;
+                }
+            }
+        }
+    }
+    if k == NK_INDEX {
+        tpush(ET_ALOAD, id);
+        // 0.44: an access the loop walks with a pointer pushes no index; arr_address pushes the pointer
+        if load32(load32(id + N_A) + N_NEXT) == 0 || load32(load32(id + N_A) + N_NEXT) == 1073741824 {
+            tpush(ET_EXPR, load32(id + N_A));
+        }
+        return;
+    }
+    if k == NK_CAST {
+        let value: i32 = load32(id + N_A);
+        let from: i32 = load32(value + N_TY);
+        let to: i32 = load32(id + N_C);
+        if from == TY_I32 && to == TY_I64 {
+            tpush(ET_OP, 172);
+        }
+        if from == TY_I64 && to == TY_I32 {
+            tpush(ET_OP, 167);
+        }
+        if to == TY_F64 && from == TY_I32 {
+            tpush(ET_OP, 183);
+        }
+        if to == TY_F64 && from == TY_I64 {
+            tpush(ET_OP, 185);
+        }
+        if from == TY_F64 && to == TY_I32 {
+            tpush(ET_OP, 170);
+        }
+        if from == TY_F64 && to == TY_I64 {
+            tpush(ET_OP, 176);
+        }
+        tpush(ET_EXPR, value);
+        return;
+    }
+    if k == NK_UNARY {
+        let value: i32 = load32(id + N_A);
+        if load32(id + N_C) == UN_NOT {
+            tpush(ET_OP, 69);
+            tpush(ET_EXPR, value);
+        } else {
+            if load32(id + N_TY) == TY_F64 {
+                tpush(ET_OP, 154);
+                tpush(ET_EXPR, value);
+            } else {
+                if load32(id + N_TY) == TY_I32 {
+                    i32_const(0);
+                    tpush(ET_OP, 107);
+                    tpush(ET_EXPR, value);
+                } else {
+                    i64_const(0);
+                    tpush(ET_OP, 125);
+                    tpush(ET_EXPR, value);
+                }
+            }
+        }
+        return;
+    }
+    if k == NK_BINARY {
+        let o: i32 = load32(id + N_C);
+        let left: i32 = load32(id + N_A);
+        let right: i32 = load32(id + N_B);
+        // 0.30: && and || are booleans. The result is 0 or 1, never the right operand's value,
+        // so `7 && 9` is 1 and `0 || 5` is 1. The right operand is still not evaluated when the
+        // left one decides the result.
+        if o == OP_AND {
+            dv_reset();
+            tpush(ET_OP, 11);
+            tpush(ET_I32, 0);
+            tpush(ET_OP, 5);
+            tpush(ET_OP, 71);
+            tpush(ET_I32, 0);
+            tpush(ET_EXPR, right);
+            tpush(ET_OP, 127);
+            tpush(ET_OP, 4);
+            tpush(ET_EXPR, left);
+            return;
+        }
+        if o == OP_OR {
+            dv_reset();
+            tpush(ET_OP, 11);
+            tpush(ET_OP, 71);
+            tpush(ET_I32, 0);
+            tpush(ET_EXPR, right);
+            tpush(ET_OP, 5);
+            tpush(ET_I32, 1);
+            tpush(ET_OP, 127);
+            tpush(ET_OP, 4);
+            tpush(ET_EXPR, left);
+            return;
+        }
+        // 0.36: the same pure expression on both sides is computed once, into its temporary.
+        // 0.41: an i64 node uses the i64 temporary, which is free here for the same reason: the node
+        // is pure, so it holds no division, and the pair is finished before any sibling is evaluated
+        let cty: i32 = load32(left + N_TY);
+        if cty == TY_I32 || cty == TY_I64 {
+            if o != OP_DIV && o != OP_REM {
+                if cse_nodes(left, 0) >= 3 && cse_pure(left, 0) != 0 && cse_eq(left, right, 0) != 0 {
+                    let ctmp: i32 = load32(S_TMP);
+                    if cty == TY_I64 {
+                        ctmp = ctmp + 1;
+                    }
+                    tpush(ET_OP, binop(cty, o));
+                    tpush(ET_TGET, ctmp);
+                    tpush(ET_TEE, ctmp);
+                    tpush(ET_EXPR, left);
+                    return;
+                }
+            }
+        }
+        if (load32(left) < NK_LEAF_END) {
+            em_leaf(left);
+            if (load32(right) < NK_LEAF_END) {
+                em_leaf(right);
+                op(binop(load32(left + N_TY), o));
+                return;
+            }
+            let p: i32 = load32(S_SP);
+            if p + 16 > STK_END {
+                fail(SRC, "the program nests deeper than this compiler can hold");
+            }
+            store32(p, ET_OP);
+            store32(p + 4, binop(load32(left + N_TY), o));
+            store32(p + 8, ET_EXPR);
+            store32(p + 12, right);
+            store32(S_SP, p + 16);
+            return;
+        }
+        let p: i32 = load32(S_SP);
+        if p + 24 > STK_END {
+            fail(SRC, "the program nests deeper than this compiler can hold");
+        }
+        store32(p, ET_OP);
+        store32(p + 4, binop(load32(left + N_TY), o));
+        store32(p + 8, ET_EXPR);
+        store32(p + 12, right);
+        store32(p + 16, ET_EXPR);
+        store32(p + 20, left);
+        store32(S_SP, p + 24);
+        return;
+    }
+    if k == NK_CALL {
+        let which: i32 = load32(id + N_B) - 1;
+        if which >= 0 {
+            if which == 5 {
+                tpush(ET_CALL, load32(S_IMPORTS) + 3);
+            } else {
+                if which == 6 {
+                    tpush(ET_CALL, load32(S_IMPORTS));
+                } else {
+                    if which == INTR_EXIT {
+                        tpush(ET_EXIT, 0);
+                    } else {
+                        tpush(ET_INTR, intr_code(which));
+                    }
+                }
+            }
+        } else {
+            let callee: i32 = load32(id + N_C);
+            if load32(callee + N_B) == 0 {
+                // 0.64: fd_write, fd_read and proc_exit come before the user's imports
+                tpush(ET_CALL, 2 + load32(S_USEREAD) + load32(callee + N_TY));
+            } else {
+                tpush(ET_CALL, load32(S_FIRSTUSER) + load32(callee + N_TY));
+            }
+        }
+        tpush(ET_ARGS, load32(id + N_A));
+        return;
+    }
+}
+
+// the part of an array access after the index: the bound, the abounds helper, the scaling
+// and the base address of the array, which leave the element address on the stack
+// 0.52: a loop that zeroes a run of an array is memory.fill. The shape is exact: `while i < N` with N a
+// literal, a body of one `a[i] = 0` and one `i = i + 1`, i starting at a literal the table still holds,
+// and 0 <= start <= N <= the array's length. memory.fill writes the run in one call and the counter is set
+// to N after it, which is where the loop would have left it.
+fn fill_loop(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 0 || n > 2147483647 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body + N_NEXT) == 0 {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if load32(step + N_NEXT) != 0 {
+        return 0;
+    }
+    if load32(body) != NK_ISTORE {
+        return 0;
+    }
+    let bidx: i32 = load32(body + N_A);
+    if load32(bidx) != NK_VAR || span_eq(load32(bidx + N_S), load32(bidx + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let bval: i32 = load32(body + N_B);
+    // `-1` is a negation of a literal, not a literal, so unwrap it here: memset(-1) is the common case
+    // and it has to reach the splat as the value -1
+    let neg: i32 = 0;
+    if load32(bval) == NK_UNARY {
+        if load32(bval + N_C) != UN_NEG {
+            return 0;
+        }
+        bval = load32(bval + N_A);
+        neg = 1;
+    }
+    if load32(bval) != NK_INT {
+        return 0;
+    }
+    let bv: i64 = load64(bval + N_A);
+    if neg != 0 {
+        bv = 0 - bv;
+    }
+    if load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if span_eq(load32(step + N_S), load32(step + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    let entry: i32 = load32(body + N_C);
+    let size: i32 = load32(entry + 12);
+    if n > i64(size) {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 0 || start > n {
+        return 0;
+    }
+    let esize: i32 = 4;
+    let fty: i32 = load32(entry + 8);
+    if fty == TY_I8 || fty == TY_U8 {
+        esize = 1;
+    } else {
+        if fty != TY_I32 {
+            esize = 8;
+        }
+    }
+    let base: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(entry + 16);
+    let dest: i32 = base + i32(start) * esize;
+    let len: i32 = i32(n - start) * esize;
+    if bv != 0 {
+        // 0.62: a literal other than 0 is not a repeated byte in an i32 element, so memory.fill cannot
+        // write it. Four elements a store instead: splat the value into a v128 and store 16 bytes an
+        // iteration. Only i32 elements, and only a count that is a multiple of four, so the counter
+        // still lands exactly on n and the next loop can start from it.
+        if esize != 4 || (n - start) % 4 != 0 {
+            return 0;
+        }
+        let slot: i32 = load32(step + N_B);
+        op(2);
+        op(64);
+        op(3);
+        op(64);
+        local_get(slot);
+        i32_const(2);
+        op(116);
+        i32_const(base);
+        op(106);
+        i32_const(i32(bv));
+        op(253);
+        op(17);
+        op(253);
+        op(11);
+        op(4);
+        op(0);
+        local_get(slot);
+        i32_const(4);
+        op(106);
+        local_set(slot);
+        local_get(slot);
+        i32_const(i32(n));
+        op(72);
+        op(13);
+        op(0);
+        op(11);
+        op(11);
+        lit_clear();
+        lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+        return 1;
+    }
+    tpush(ET_SET, load32(step + N_B));
+    tpush(ET_I32, i32(n));
+    tpush(ET_OP, 0);
+    tpush(ET_OP2, 11);
+    tpush(ET_I32, len);
+    tpush(ET_I32, 0);
+    tpush(ET_I32, dest);
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+// 0.52: a loop that copies one run of an array into another is one memory.copy. Same shape as fill_loop,
+// with the stored value a read of the same index out of another array of the same element size.
+fn copy_loop(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 0 || n > 2147483647 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body + N_NEXT) == 0 {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if load32(step + N_NEXT) != 0 || load32(body) != NK_ISTORE {
+        return 0;
+    }
+    let bidx: i32 = load32(body + N_A);
+    if load32(bidx) != NK_VAR || span_eq(load32(bidx + N_S), load32(bidx + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let src: i32 = load32(body + N_B);
+    if load32(src) != NK_INDEX {
+        return 0;
+    }
+    let sidx: i32 = load32(src + N_A);
+    if load32(sidx) != NK_VAR || span_eq(load32(sidx + N_S), load32(sidx + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if span_eq(load32(step + N_S), load32(step + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    let dentry: i32 = load32(body + N_C);
+    let sentry: i32 = load32(src + N_C);
+    if load32(dentry + 8) != load32(sentry + 8) {
+        return 0;
+    }
+    let dsize: i32 = load32(dentry + 12);
+    let ssize: i32 = load32(sentry + 12);
+    if n > i64(dsize) || n > i64(ssize) {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 0 || start > n {
+        return 0;
+    }
+    let esize: i32 = 4;
+    let dty: i32 = load32(dentry + 8);
+    if dty == TY_I8 || dty == TY_U8 {
+        esize = 1;
+    } else {
+        if dty != TY_I32 {
+            esize = 8;
+        }
+    }
+    let dbase: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(dentry + 16);
+    let sbase: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(sentry + 16);
+    let len: i32 = i32(n - start) * esize;
+    tpush(ET_SET, load32(step + N_B));
+    tpush(ET_I32, i32(n));
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP2, 10);
+    tpush(ET_I32, len);
+    tpush(ET_I32, sbase + i32(start) * esize);
+    tpush(ET_I32, dbase + i32(start) * esize);
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+// ---- 0.55: an i32x4 reduction over a stride-1 array ----
+// `while k < N { s = s + a[k]; k = k + 1 }` with N a literal multiple of four, k starting at a literal the
+// table still holds, s an i32 local other than k and a an i32 array, adds four elements an iteration with
+// i32x4.add and sums the four lanes at the end. A pointer walks the array so the loop carries no multiply,
+// and the counter is set to N where the loop would have left it. The loop keeps a top test, so a run of
+// zero iterations stays zero iterations.
+fn simd_loop(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 4 || n > 1073741820 || n - (n / 4) * 4 != 0 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body + N_NEXT) == 0 {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if load32(step + N_NEXT) != 0 || load32(body) != NK_ASSIGN || load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if span_eq(load32(body + N_S), load32(body + N_E), load32(step + N_S), load32(step + N_E)) != 0 {
+        return 0;
+    }
+    let addv: i32 = load32(body + N_A);
+    if load32(addv) != NK_BINARY || load32(addv + N_C) != OP_ADD {
+        return 0;
+    }
+    let acc: i32 = load32(addv + N_A);
+    if load32(acc) != NK_VAR || load32(acc + N_TY) != TY_I32 {
+        return 0;
+    }
+    if span_eq(load32(acc + N_S), load32(acc + N_E), load32(body + N_S), load32(body + N_E)) == 0 {
+        return 0;
+    }
+    // the accumulator and the index must be different names, or the two stores at the end collide
+    if span_eq(load32(acc + N_S), load32(acc + N_E), load32(cv + N_S), load32(cv + N_E)) != 0 {
+        return 0;
+    }
+    let rd: i32 = load32(addv + N_B);
+    if load32(rd) != NK_INDEX {
+        return 0;
+    }
+    let ix: i32 = load32(rd + N_A);
+    if load32(ix) != NK_VAR || span_eq(load32(ix + N_S), load32(ix + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let entry: i32 = load32(rd + N_C);
+    if load32(entry + 8) != TY_I32 || n > i64(load32(entry + 12)) {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 0 || start > n || (n - start) - ((n - start) / 4) * 4 != 0 {
+        return 0;
+    }
+    let kslot: i32 = load32(cv + N_C);
+    let sslot: i32 = load32(body + N_B);
+    let vec: i32 = load32(S_VECS);
+    // the pointer walks the array sixteen bytes an iteration, so the loop carries no multiply
+    let ptr: i32 = load32(S_IVNEXT);
+    store32(S_IVNEXT, ptr + 1);
+    store32(S_IVUSED, load32(S_IVUSED) + 1);
+    let base: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(entry + 16);
+    // emitted: the counter set to N, the four lane adds, the loop, then the setup. The tasks are pushed
+    // in the reverse of the order they emit.
+    tpush(ET_SET, sslot);
+    tpush(ET_OP, 106);
+    tpush(ET_OP, 3);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_OP, 2);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_OP, 1);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_OP, 0);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_TGET, sslot);
+    tpush(ET_SET, kslot);
+    tpush(ET_I32, i32(n));
+    tpush(ET_OP, 11);
+    tpush(ET_OP, 11);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP, 12);
+    tpush(ET_SET, ptr);
+    tpush(ET_OP, 106);
+    tpush(ET_I32, 16);
+    tpush(ET_TGET, ptr);
+    tpush(ET_SET, vec);
+    tpush(ET_OP3, 174);
+    tpush(ET_ULEB, 0);
+    tpush(ET_ULEB, 2);
+    tpush(ET_OP3, 0);
+    tpush(ET_TGET, ptr);
+    tpush(ET_TGET, vec);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP, 13);
+    tpush(ET_OP, 79);
+    tpush(ET_I32, base + i32(n) * 4);
+    tpush(ET_TGET, ptr);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 3);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 2);
+    tpush(ET_SET, ptr);
+    tpush(ET_I32, base + i32(start) * 4);
+    tpush(ET_SET, vec);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP3, 12);
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+
+// ---- 0.67: a byte-array count as an i8x16 compare ----
+// `while i < N { if a[i] >= K { hits = hits + 1 } i = i + 1 }` over a u8 array, N a literal multiple of sixteen,
+// counts sixteen bytes an iteration: v128.load, i8x16.splat of K, i8x16.ge_u, then i8x16.sub of the mask (a true
+// lane is 0xFF, which is -1, so subtracting it adds one a lane), the two pairwise widening steps and i32x4.add. The
+// four lanes are summed at the end. A run that is not a whole number of sixteen stays scalar, which keeps every
+// edge case exact. The opcodes were read back from wasm-tools: fd 00 v128.load, fd 0f splat, fd 2c ge_u, fd 71
+// sub, fd 7d and fd 7f the widening steps, fd ae 01 i32x4.add, fd 1b extract_lane.
+fn simd_byte_count(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 1 || n > 1073741808 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body) != NK_IF {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if step == 0 || load32(step + N_NEXT) != 0 || load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if load32(body + N_C) != 0 {
+        return 0;
+    }
+    if list_has_let(body) {
+        return 0;
+    }
+    // the step is i = i + 1 on the same name the condition tests
+    if span_eq(load32(step + N_S), load32(step + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    // the condition: a[i] >= K, with i the loop counter and K a literal that fits a byte
+    let bc: i32 = load32(body + N_A);
+    if load32(bc) != NK_BINARY || load32(bc + N_C) != OP_GE {
+        return 0;
+    }
+    let ix: i32 = load32(bc + N_A);
+    let kk: i32 = load32(bc + N_B);
+    if load32(ix) != NK_INDEX || load32(kk) != NK_INT {
+        return 0;
+    }
+    let iv: i32 = load32(ix + N_A);
+    if load32(iv) != NK_VAR || span_eq(load32(iv + N_S), load32(iv + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let entry: i32 = load32(ix + N_C);
+    let ety: i32 = load32(entry + 8);
+    let kv: i64 = load64(kk + N_A);
+    // a u8 compares unsigned and takes 0 to 255; an i8 compares signed and takes -128 to 127
+    let cmpop: i32 = 44;
+    let sload: i32 = 45;
+    let scmp: i32 = 79;
+    if ety == TY_I8 {
+        cmpop = 43;
+        sload = 44;
+        scmp = 78;
+        if kv < 0 - 128 || kv > 127 {
+            return 0;
+        }
+    } else {
+        if ety != TY_U8 {
+            return 0;
+        }
+        if kv < 0 || kv > 255 {
+            return 0;
+        }
+    }
+    if n > i64(load32(entry + 12)) {
+        return 0;
+    }
+    // the then part is hits = hits + 1, on a local that is neither the counter nor the array
+    let then0: i32 = load32(load32(body + N_B) + N_A);
+    if then0 == 0 || load32(then0 + N_NEXT) != 0 || load32(then0) != NK_ASSIGN {
+        return 0;
+    }
+    let hv: i32 = load32(then0 + N_A);
+    if load32(hv) != NK_BINARY || load32(hv + N_C) != OP_ADD {
+        return 0;
+    }
+    let hl: i32 = load32(hv + N_A);
+    let hr: i32 = load32(hv + N_B);
+    if load32(hl) != NK_VAR || load32(hr) != NK_INT || load64(hr + N_A) != 1 {
+        return 0;
+    }
+    if span_eq(load32(hl + N_S), load32(hl + N_E), load32(cv + N_S), load32(cv + N_E)) != 0 {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 0 || start > n {
+        return 0;
+    }
+    let kslot: i32 = load32(cv + N_C);
+    let hslot: i32 = load32(then0 + N_B);
+    // 0.67.2: the vector loop runs the whole sixteens and a scalar tail takes the rest, so any literal N works
+    let vend: i64 = start + ((n - start) / 16) * 16;
+    let tail: i32 = 0;
+    if vend != n {
+        tail = 1;
+    }
+    let vec: i32 = load32(S_VECS);
+    let ptr: i32 = load32(S_IVNEXT);
+    store32(S_IVNEXT, ptr + 1);
+    store32(S_IVUSED, load32(S_IVUSED) + 1);
+    let base: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(entry + 16);
+    // pushed in the reverse of the order they emit
+    tpush(ET_SET, kslot);
+    tpush(ET_I32, i32(n));
+    tpush(ET_SET, hslot);
+    if tail != 0 {
+        tpush(ET_OP, 11);
+        tpush(ET_OP, 11);
+        tpush(ET_ULEB, 0);
+        tpush(ET_OP, 12);
+        tpush(ET_SET, ptr);
+        tpush(ET_OP, 106);
+        tpush(ET_I32, 1);
+    tpush(ET_TGET, ptr);
+    tpush(ET_SET, hslot);
+    tpush(ET_OP, 106);
+    tpush(ET_OP, scmp);
+    tpush(ET_I32, i32(kv));
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, sload);
+    tpush(ET_TGET, ptr);
+    tpush(ET_TGET, hslot);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP, 13);
+    tpush(ET_OP, 79);
+    tpush(ET_I32, base + i32(n));
+    tpush(ET_TGET, ptr);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 3);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 2);
+    }
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 3);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 2);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_TGET, hslot);
+    tpush(ET_OP, 11);
+    tpush(ET_OP, 11);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP, 12);
+    tpush(ET_SET, ptr);
+    tpush(ET_OP, 106);
+    tpush(ET_I32, 16);
+    tpush(ET_TGET, ptr);
+    tpush(ET_SET, vec);
+    tpush(ET_OP3, 174);
+    tpush(ET_OP3, 127);
+    tpush(ET_OP3, 125);
+    tpush(ET_OP3, 78);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP, 1);
+    tpush(ET_OP3, 12);
+    tpush(ET_OP3, cmpop);
+    tpush(ET_OP3, 15);
+    tpush(ET_I32, i32(kv));
+    tpush(ET_ULEB, 0);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP3, 0);
+    tpush(ET_TGET, ptr);
+    tpush(ET_TGET, vec);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP, 13);
+    tpush(ET_OP, 79);
+    tpush(ET_I32, base + i32(vend));
+    tpush(ET_TGET, ptr);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 3);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 2);
+    tpush(ET_SET, vec);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP3, 12);
+    tpush(ET_SET, ptr);
+    tpush(ET_I32, base + i32(start));
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+
+// ---- 0.67: a byte-array sum as a widening reduction ----
+// `while i < N { s = s + a[i]; i = i + 1 }` over a byte array, N a literal multiple of sixteen: sixteen bytes an
+// iteration, v128.load, the two pairwise widening steps and i32x4.add into a v128 accumulator. A u8 array widens
+// unsigned (fd 7d then fd 7f), an i8 array signed (fd 7c then fd 7e). The four lanes are summed at the end.
+fn simd_byte_sum(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 16 || n > 1073741808 || n - (n / 16) * 16 != 0 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body) != NK_ASSIGN {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if step == 0 || load32(step + N_NEXT) != 0 || load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if list_has_let(body) {
+        return 0;
+    }
+    if span_eq(load32(step + N_S), load32(step + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    // the accumulator: s = s + a[i], with s an i32 local other than the counter
+    let av: i32 = load32(body + N_A);
+    if load32(av) != NK_BINARY || load32(av + N_C) != OP_ADD {
+        return 0;
+    }
+    let acc: i32 = load32(av + N_A);
+    let rd: i32 = load32(av + N_B);
+    if load32(acc) != NK_VAR || load32(acc + N_TY) != TY_I32 {
+        return 0;
+    }
+    if span_eq(load32(acc + N_S), load32(acc + N_E), load32(cv + N_S), load32(cv + N_E)) != 0 {
+        return 0;
+    }
+    if load32(rd) != NK_INDEX {
+        return 0;
+    }
+    let iv: i32 = load32(rd + N_A);
+    if load32(iv) != NK_VAR || span_eq(load32(iv + N_S), load32(iv + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let entry: i32 = load32(rd + N_C);
+    let ety: i32 = load32(entry + 8);
+    let wide1: i32 = 125;
+    let wide2: i32 = 127;
+    if ety == TY_I8 {
+        wide1 = 124;
+        wide2 = 126;
+    } else {
+        if ety != TY_U8 {
+            return 0;
+        }
+    }
+    if n > i64(load32(entry + 12)) {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 0 || start > n {
+        return 0;
+    }
+    let kslot: i32 = load32(cv + N_C);
+    let sslot: i32 = load32(body + N_B);
+    let vec: i32 = load32(S_VECS);
+    let ptr: i32 = load32(S_IVNEXT);
+    store32(S_IVNEXT, ptr + 1);
+    store32(S_IVUSED, load32(S_IVUSED) + 1);
+    let base: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(entry + 16);
+    // pushed in the reverse of the order they emit
+    tpush(ET_SET, kslot);
+    tpush(ET_I32, i32(n));
+    tpush(ET_SET, sslot);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 3);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 2);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_OP, 106);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP3, 27);
+    tpush(ET_TGET, vec);
+    tpush(ET_TGET, sslot);
+    tpush(ET_OP, 11);
+    tpush(ET_OP, 11);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP, 12);
+    tpush(ET_SET, ptr);
+    tpush(ET_OP, 106);
+    tpush(ET_I32, 16);
+    tpush(ET_TGET, ptr);
+    tpush(ET_SET, vec);
+    tpush(ET_OP3, 174);
+    tpush(ET_OP3, wide2);
+    tpush(ET_OP3, wide1);
+    tpush(ET_ULEB, 0);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP3, 0);
+    tpush(ET_TGET, ptr);
+    tpush(ET_TGET, vec);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP, 13);
+    tpush(ET_OP, 79);
+    tpush(ET_I32, base + i32(n));
+    tpush(ET_TGET, ptr);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 3);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 2);
+    tpush(ET_SET, vec);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP, 0);
+    tpush(ET_OP3, 12);
+    tpush(ET_SET, ptr);
+    tpush(ET_I32, base + i32(start));
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+
+// ---- 0.68: element-wise f64 arithmetic as f64x2 ----
+// `while i < N { b[i] = a[i] * K1 + K2; i = i + 1 }` over two f64 arrays: two elements an iteration. The K1 splat
+// goes into the v128 local once before the loop; inside the loop one v128.load, f64x2.mul, a splat of K2 and
+// f64x2.add, one v128.store. A remainder runs scalar through the same two pointers with f64.load, f64.mul, f64.add
+// and f64.store, so no index arithmetic is needed anywhere. Opcodes read back from wasm-tools: f64x2.splat fd 14,
+// f64x2.mul fd f2 01, f64x2.add fd f0 01, v128.store fd 0b, f64.load 2b, f64.store 39, f64.mul a2, f64.add a0.
+fn simd_f64_elem(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 1 || n > 1073741820 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body) != NK_ISTORE || load32(body + N_NEXT) == 0 {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if load32(step + N_NEXT) != 0 || load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if list_has_let(body) {
+        return 0;
+    }
+    if span_eq(load32(step + N_S), load32(step + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    // an array store keeps its name in N_S and N_E, its index in N_A, its value in N_B and its entry in N_C
+    let dstv: i32 = load32(body + N_A);
+    if load32(dstv) != NK_VAR || span_eq(load32(dstv + N_S), load32(dstv + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let dentry: i32 = load32(body + N_C);
+    if load32(dentry + 8) != TY_F64 {
+        return 0;
+    }
+    let ex: i32 = load32(body + N_B);
+    if load32(ex) != NK_BINARY || load32(ex + N_C) != OP_ADD {
+        return 0;
+    }
+    let mul: i32 = load32(ex + N_A);
+    let k2n: i32 = load32(ex + N_B);
+    if load32(mul) != NK_BINARY || load32(mul + N_C) != OP_MUL || load32(k2n) != NK_FLOAT {
+        return 0;
+    }
+    let rd: i32 = load32(mul + N_A);
+    let k1n: i32 = load32(mul + N_B);
+    if load32(rd) != NK_INDEX || load32(k1n) != NK_FLOAT {
+        return 0;
+    }
+    let rv: i32 = load32(rd + N_A);
+    if load32(rv) != NK_VAR || span_eq(load32(rv + N_S), load32(rv + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sentry: i32 = load32(rd + N_C);
+    if load32(sentry + 8) != TY_F64 {
+        return 0;
+    }
+    if n > i64(load32(sentry + 12)) || n > i64(load32(dentry + 12)) {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 0 || start > n {
+        return 0;
+    }
+    let kslot: i32 = load32(cv + N_C);
+    let abase: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8);
+    let sbase: i32 = abase + load32(sentry + 16);
+    let dbase: i32 = abase + load32(dentry + 16);
+    let vend: i64 = start + ((n - start) / 2) * 2;
+    let vec: i32 = load32(S_VECS);
+    let sp: i32 = load32(S_IVNEXT);
+    store32(S_IVNEXT, sp + 2);
+    store32(S_IVUSED, load32(S_IVUSED) + 2);
+    let dp: i32 = sp + 1;
+    // pushed in the reverse of the order they emit
+    tpush(ET_SET, kslot);
+    tpush(ET_I32, i32(n));
+    if vend != n {
+        tpush(ET_OP, 11);
+        tpush(ET_OP, 11);
+        tpush(ET_ULEB, 0);
+        tpush(ET_OP, 12);
+        tpush(ET_SET, dp);
+        tpush(ET_OP, 106);
+        tpush(ET_I32, 8);
+        tpush(ET_TGET, dp);
+        tpush(ET_SET, sp);
+        tpush(ET_OP, 106);
+        tpush(ET_I32, 8);
+        tpush(ET_TGET, sp);
+        tpush(ET_OP, 0);
+        tpush(ET_OP, 0);
+        tpush(ET_OP, 57);
+        tpush(ET_OP, 160);
+        tpush(ET_EXPR, k2n);
+        tpush(ET_OP, 162);
+        tpush(ET_EXPR, k1n);
+        tpush(ET_OP, 0);
+        tpush(ET_OP, 0);
+        tpush(ET_OP, 43);
+        tpush(ET_TGET, sp);
+        tpush(ET_TGET, dp);
+        tpush(ET_ULEB, 1);
+        tpush(ET_OP, 13);
+        tpush(ET_OP, 79);
+        tpush(ET_I32, sbase + i32(n) * 8);
+        tpush(ET_TGET, sp);
+        tpush(ET_OP, 64);
+        tpush(ET_OP, 3);
+        tpush(ET_OP, 64);
+        tpush(ET_OP, 2);
+    }
+    tpush(ET_OP, 11);
+    tpush(ET_OP, 11);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP, 12);
+    tpush(ET_SET, dp);
+    tpush(ET_OP, 106);
+    tpush(ET_I32, 16);
+    tpush(ET_TGET, dp);
+    tpush(ET_SET, sp);
+    tpush(ET_OP, 106);
+    tpush(ET_I32, 16);
+    tpush(ET_TGET, sp);
+    tpush(ET_ULEB, 0);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP3, 11);
+    tpush(ET_OP3, 240);
+    tpush(ET_OP3, 20);
+    tpush(ET_EXPR, k2n);
+    tpush(ET_OP3, 242);
+    tpush(ET_TGET, vec);
+    tpush(ET_ULEB, 0);
+    tpush(ET_ULEB, 0);
+    tpush(ET_OP3, 0);
+    tpush(ET_TGET, sp);
+    tpush(ET_TGET, dp);
+    tpush(ET_ULEB, 1);
+    tpush(ET_OP, 13);
+    tpush(ET_OP, 79);
+    tpush(ET_I32, sbase + i32(vend) * 8);
+    tpush(ET_TGET, sp);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 3);
+    tpush(ET_OP, 64);
+    tpush(ET_OP, 2);
+    tpush(ET_SET, vec);
+    tpush(ET_OP3, 20);
+    tpush(ET_EXPR, k1n);
+    tpush(ET_SET, dp);
+    tpush(ET_I32, dbase + i32(start) * 8);
+    tpush(ET_SET, sp);
+    tpush(ET_I32, sbase + i32(start) * 8);
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+// 0.68: `i - 1` and `i + 1` in an index are a binary node over the induction variable and the literal 1
+fn idx_off(e: i32, cv: i32, op: i32) -> i32 {
+    if load32(e) != NK_BINARY || load32(e + N_C) != op {
+        return 0;
+    }
+    let l: i32 = load32(e + N_A);
+    let r: i32 = load32(e + N_B);
+    if load32(l) != NK_VAR || load32(r) != NK_INT || load64(r + N_A) != 1 {
+        return 0;
+    }
+    return span_eq(load32(l + N_S), load32(l + N_E), load32(cv + N_S), load32(cv + N_E));
+}
+
+// 0.68: `while i < N { b[i] = a[i-1] + a[i] * K + a[i+1]; i = i + 1 }` over two f64 arrays: two elements an
+// iteration from three overlapping unaligned loads at -8, 0 and +8 from the source pointer, f64x2.mul by the
+// splat and two f64x2.add in the same order as the scalar expression, one v128.store. A remainder runs scalar
+// through the same pointers. The bound has to leave the third load inside the source array.
+fn simd_f64_stencil(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_LT {
+        return 0;
+    }
+    let cv: i32 = load32(cond + N_A);
+    let cn: i32 = load32(cond + N_B);
+    if load32(cv) != NK_VAR || load32(cn) != NK_INT {
+        return 0;
+    }
+    let n: i64 = load64(cn + N_A);
+    if n < 2 || n > 1073741816 {
+        return 0;
+    }
+    let body: i32 = load32(load32(id + N_B) + N_A);
+    if body == 0 || load32(body) != NK_ISTORE || load32(body + N_NEXT) == 0 {
+        return 0;
+    }
+    let step: i32 = load32(body + N_NEXT);
+    if load32(step + N_NEXT) != 0 || load32(step) != NK_ASSIGN {
+        return 0;
+    }
+    if list_has_let(body) {
+        return 0;
+    }
+    if span_eq(load32(step + N_S), load32(step + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let sv: i32 = load32(step + N_A);
+    if load32(sv) != NK_BINARY || load32(sv + N_C) != OP_ADD {
+        return 0;
+    }
+    let sl: i32 = load32(sv + N_A);
+    let sr: i32 = load32(sv + N_B);
+    if load32(sl) != NK_VAR || span_eq(load32(sl + N_S), load32(sl + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if load32(sr) != NK_INT || load64(sr + N_A) != 1 {
+        return 0;
+    }
+    let dstv: i32 = load32(body + N_A);
+    if load32(dstv) != NK_VAR || span_eq(load32(dstv + N_S), load32(dstv + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    let dentry: i32 = load32(body + N_C);
+    if load32(dentry + 8) != TY_F64 {
+        return 0;
+    }
+    // the value is (a[i-1] + a[i] * K) + a[i+1], in that order so the lanes match the scalar result exactly
+    let ex: i32 = load32(body + N_B);
+    if load32(ex) != NK_BINARY || load32(ex + N_C) != OP_ADD {
+        return 0;
+    }
+    let pair: i32 = load32(ex + N_A);
+    let hi: i32 = load32(ex + N_B);
+    if load32(pair) != NK_BINARY || load32(pair + N_C) != OP_ADD {
+        return 0;
+    }
+    let lo: i32 = load32(pair + N_A);
+    let mul: i32 = load32(pair + N_B);
+    if load32(mul) != NK_BINARY || load32(mul + N_C) != OP_MUL {
+        return 0;
+    }
+    let mid: i32 = load32(mul + N_A);
+    let kn: i32 = load32(mul + N_B);
+    if load32(kn) != NK_FLOAT {
+        return 0;
+    }
+    if load32(lo) != NK_INDEX || load32(mid) != NK_INDEX || load32(hi) != NK_INDEX {
+        return 0;
+    }
+    if idx_off(load32(lo + N_A), cv, OP_SUB) == 0 || idx_off(load32(hi + N_A), cv, OP_ADD) == 0 {
+        return 0;
+    }
+    let mv: i32 = load32(mid + N_A);
+    if load32(mv) != NK_VAR || span_eq(load32(mv + N_S), load32(mv + N_E), load32(cv + N_S), load32(cv + N_E)) == 0 {
+        return 0;
+    }
+    if span_eq(load32(lo + N_S), load32(lo + N_E), load32(mid + N_S), load32(mid + N_E)) == 0 {
+        return 0;
+    }
+    if span_eq(load32(hi + N_S), load32(hi + N_E), load32(mid + N_S), load32(mid + N_E)) == 0 {
+        return 0;
+    }
+    let sentry: i32 = load32(mid + N_C);
+    if load32(sentry + 8) != TY_F64 {
+        return 0;
+    }
+    if n + 1 > i64(load32(sentry + 12)) || n > i64(load32(dentry + 12)) {
+        return 0;
+    }
+    if load32(sentry + 16) == load32(dentry + 16) {
+        return 0;
+    }
+    if lit_get(load32(cv + N_S), load32(cv + N_E)) == 0 || load32(S_LITVX) != 0 {
+        return 0;
+    }
+    let start: i64 = load64(S_LITV);
+    if start < 1 || start > n {
+        return 0;
+    }
+    let kslot: i32 = load32(cv + N_C);
+    let abase: i32 = band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8);
+    let sbase: i32 = abase + load32(sentry + 16);
+    let dbase: i32 = abase + load32(dentry + 16);
+    let vend: i64 = start + ((n - start) / 2) * 2;
+    let vec: i32 = load32(S_VECS);
+    let sp: i32 = load32(S_IVNEXT);
+    store32(S_IVNEXT, sp + 2);
+    store32(S_IVUSED, load32(S_IVUSED) + 2);
+    let dp: i32 = sp + 1;
+    // pushed in the reverse of the order they emit
+    tpush(ET_SET, kslot); tpush(ET_I32, i32(n));
+    if vend != n {
+        tpush(ET_OP, 11); tpush(ET_OP, 11); tpush(ET_ULEB, 0); tpush(ET_OP, 12);
+        tpush(ET_SET, dp); tpush(ET_OP, 106); tpush(ET_I32, 8); tpush(ET_TGET, dp);
+        tpush(ET_SET, sp); tpush(ET_OP, 106); tpush(ET_I32, 8); tpush(ET_TGET, sp);
+        tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP, 57); tpush(ET_OP, 160);
+        tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP, 43); tpush(ET_OP, 106);
+        tpush(ET_I32, 8); tpush(ET_TGET, sp); tpush(ET_OP, 160); tpush(ET_OP, 162);
+        tpush(ET_EXPR, kn); tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP, 43);
+        tpush(ET_TGET, sp); tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP, 43);
+        tpush(ET_OP, 107); tpush(ET_I32, 8); tpush(ET_TGET, sp); tpush(ET_TGET, dp);
+        tpush(ET_ULEB, 1); tpush(ET_OP, 13); tpush(ET_OP, 79); tpush(ET_I32, sbase + i32(n) * 8);
+        tpush(ET_TGET, sp); tpush(ET_OP, 64); tpush(ET_OP, 3); tpush(ET_OP, 64);
+        tpush(ET_OP, 2);
+    }
+    tpush(ET_OP, 11); tpush(ET_OP, 11); tpush(ET_ULEB, 0); tpush(ET_OP, 12);
+    tpush(ET_SET, dp); tpush(ET_OP, 106); tpush(ET_I32, 16); tpush(ET_TGET, dp);
+    tpush(ET_SET, sp); tpush(ET_OP, 106); tpush(ET_I32, 16); tpush(ET_TGET, sp);
+    tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP3, 11); tpush(ET_OP3, 240);
+    tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP3, 0); tpush(ET_OP, 106);
+    tpush(ET_I32, 8); tpush(ET_TGET, sp); tpush(ET_OP3, 240); tpush(ET_OP3, 242);
+    tpush(ET_TGET, vec); tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP3, 0);
+    tpush(ET_TGET, sp); tpush(ET_OP, 0); tpush(ET_OP, 0); tpush(ET_OP3, 0);
+    tpush(ET_OP, 107); tpush(ET_I32, 8); tpush(ET_TGET, sp); tpush(ET_TGET, dp);
+    tpush(ET_ULEB, 1); tpush(ET_OP, 13); tpush(ET_OP, 79); tpush(ET_I32, sbase + i32(vend) * 8);
+    tpush(ET_TGET, sp); tpush(ET_OP, 64); tpush(ET_OP, 3); tpush(ET_OP, 64);
+    tpush(ET_OP, 2); tpush(ET_SET, vec); tpush(ET_OP3, 20); tpush(ET_EXPR, kn);
+    tpush(ET_SET, dp); tpush(ET_I32, dbase + i32(start) * 8); tpush(ET_SET, sp); tpush(ET_I32, sbase + i32(start) * 8);
+    lit_clear();
+    lit_set(load32(cv + N_S), load32(cv + N_E), n, 0);
+    return 1;
+}
+
+// 0.56: a chain of `if x == literal` comparisons on one name is one br_table. The labels have to fit a
+// table of at most 64 slots and at most four times the number of cases; a hole in the table branches to
+// the else part, and a chain with no else part branches past the switch. Anything else stays a chain.
+fn sw_slot(id: i32, n: i32, v: i64) -> i32 {
+    let w: i32 = id;
+    let j: i32 = 0;
+    while w != 0 {
+        if load64(load32(load32(w + N_A) + N_B) + N_A) == v {
+            return j;
+        }
+        j = j + 1;
+        let wo: i32 = load32(w + N_C);
+        w = 0;
+        if wo != 0 {
+            let ws: i32 = load32(wo + N_A);
+            if ws != 0 {
+                if load32(ws) == NK_IF {
+                    w = ws;
+                }
+            }
+        }
+    }
+    return n;
+}
+
+// the blocks are all empty and identical, so the only thing that matters is that there are n of them,
+// innermost last, and that each case leaves through the outermost one
+fn sw_cases(node: i32, i: i32, n: i32, eflag: i32) {
+    let body: i32 = load32(load32(node + N_B) + N_A);
+    let o: i32 = load32(node + N_C);
+    if i + 1 < n {
+        sw_cases(load32(o + N_A), i + 1, n, eflag);
+        tpush(ET_ULEB, (n - 1 - i) + eflag);
+        tpush(ET_OP, 12);
+    } else {
+        if eflag != 0 {
+            tpush(ET_ULEB, 1);
+            tpush(ET_OP, 12);
+        }
+    }
+    tpush(ET_STMTS, body);
+    tpush(ET_OP, 11);
+}
+
+fn switch_chain(id: i32) -> i32 {
+    let cond: i32 = load32(id + N_A);
+    if load32(cond) != NK_BINARY || load32(cond + N_C) != OP_EQ {
+        return 0;
+    }
+    let subj: i32 = load32(cond + N_A);
+    if load32(subj) != NK_VAR || load32(load32(cond + N_B)) != NK_INT {
+        return 0;
+    }
+    let n: i32 = 0;
+    let lo: i64 = 0;
+    let hi: i64 = 0;
+    let els: i32 = 0;
+    let eflag: i32 = 0;
+    let node: i32 = id;
+    let more: i32 = 1;
+    while more {
+        let c: i32 = load32(node + N_A);
+        if load32(c) != NK_BINARY || load32(c + N_C) != OP_EQ {
+            return 0;
+        }
+        let s2: i32 = load32(c + N_A);
+        let l2: i32 = load32(c + N_B);
+        if load32(s2) != NK_VAR || load32(l2) != NK_INT {
+            return 0;
+        }
+        if span_eq(load32(s2 + N_S), load32(s2 + N_E), load32(subj + N_S), load32(subj + N_E)) == 0 {
+            return 0;
+        }
+        let v: i64 = load64(l2 + N_A);
+        if v < 0 || v > 2147483647 {
+            return 0;
+        }
+        if n == 0 {
+            lo = v;
+            hi = v;
+        } else {
+            if v < lo {
+                lo = v;
+            }
+            if v > hi {
+                hi = v;
+            }
+        }
+        n = n + 1;
+        if n > 16 {
+            return 0;
+        }
+        more = 0;
+        let o: i32 = load32(node + N_C);
+        if o != 0 {
+            // an `else if` written without braces is not this shape; leave the chain alone
+            if load32(o) != NK_BLOCK {
+                return 0;
+            }
+            let st: i32 = load32(o + N_A);
+            if st != 0 {
+                if load32(st) == NK_IF {
+                    if load32(st + N_NEXT) == 0 {
+                        node = st;
+                        more = 1;
+                    } else {
+                        els = st;
+                        eflag = 1;
+                    }
+                } else {
+                    els = st;
+                    eflag = 1;
+                }
+            }
+        }
+    }
+    if n < 3 {
+        return 0;
+    }
+    if hi - lo + 1 > 64 || hi - lo + 1 > i64(n * 4) {
+        return 0;
+    }
+    // emitted: the exit block, the else block, the case blocks, the subject, the table, then each case
+    // body and its branch out. The tasks are pushed in the reverse of the order they emit.
+    tpush(ET_OP, 11);
+    if eflag != 0 {
+        tpush(ET_STMTS, els);
+        tpush(ET_OP, 11);
+    }
+    sw_cases(id, 0, n, eflag);
+    tpush(ET_ULEB, n);
+    let v: i64 = hi;
+    while v >= lo {
+        tpush(ET_ULEB, sw_slot(id, n, v));
+        v = v - 1;
+    }
+    tpush(ET_ULEB, i32(hi - lo + 1));
+    tpush(ET_OP, 14);
+    if lo != 0 {
+        tpush(ET_OP, 107);
+        tpush(ET_I32, i32(lo));
+    }
+    tpush(ET_EXPR, subj);
+    let nb: i32 = n + eflag + 1;
+    let bi: i32 = 0;
+    while bi < nb {
+        tpush(ET_OP, 64);
+        tpush(ET_OP, 2);
+        bi = bi + 1;
+    }
+    lit_clear();
+    return 1;
+}
+
+fn arr_address(id: i32) {
+    // an index that is not a name is teed into the i32 temporary below, in the middle of this
+    // function and not as a task, so the entry goes here
+    dv_reset();
+    let entry: i32 = load32(id + N_C);
+    let bidx: i32 = load32(id + N_A);
+    // 0.44: an access the loop walks with a pointer reads the pointer. The check moves to the pointer:
+    // the distance from the base of the array, unsigned, must be inside the array, so an index the
+    // program made out of range still traps where it did before.
+    let ptag: i32 = load32(bidx + N_NEXT);
+    let pproof: i32 = 0;
+    let pslot: i32 = ptag;
+    if ptag >= 1073741824 {
+        pslot = ptag - 1073741824;
+        pproof = 1;
+    }
+    if pslot != 0 {
+        // 0.38 or 0.46 already proved the index inside the array, so the pointer is inside it too
+        if pproof == 0 && (load32(bidx) != NK_VAR || load32(bidx + N_B) == 0) {
+            let pcount: i32 = load32(entry + 12);
+            let pesize: i32 = 4;
+            let pty: i32 = load32(entry + 8);
+            if pty == TY_I8 || pty == TY_U8 {
+                pesize = 1;
+            } else {
+                if pty != TY_I32 {
+                    pesize = 8;
+                }
+            }
+            local_get(pslot);
+            i32_const(band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(entry + 16));
+            op(107);
+            i32_const(pcount * pesize);
+            op(79);
+            op(4);
+            op(64);
+            op(0);
+            op(11);
+        }
+        local_get(pslot);
+        return;
+    }
+    let bsize: i32 = load32(entry + 12);
+    let bk: i32 = load32(bidx);
+    if bk == NK_INT && load64(bidx + N_A) >= 0 && load64(bidx + N_A) < i64(bsize) {
+        // 0.26: a literal index inside the array needs no check
+    } else {
+        if bk == NK_VAR {
+            // the index is already on the stack; this pushes a second copy for the check, which is
+            // why the whole sequence is skipped when 0.38 or 0.49 proved the index is in range
+            if pproof == 0 && load32(bidx + N_B) == 0 {
+                // the check is inline: v >= size (unsigned) traps, and leaves the stack as it was
+                em_leaf(bidx);
+                i32_const(bsize);
+                op(79);
+                op(4);
+                op(64);
+                op(0);
+                op(11);
+            }
+        } else {
+            if bk == NK_INT {
+                // the checker reserved the helper for exactly this case; a mismatch would
+                // call a function that is not there, so it is a loud error instead
+                if load32(S_NEEDB) == 0 {
+                    fail(load32(id + N_S), "internal: bounds helper not reserved");
+                }
+                i32_const(bsize);
+                call_fn(load32(S_IMPORTS) + 3 + load32(S_USEREAD));
+            } else {
+                // any other index goes through the temporary local: tee, compare, trap, reload
+                if pproof == 0 {
+                    op(34);
+                    uleb(B_BODY, load32(S_TMP));
+                    i32_const(bsize);
+                    op(79);
+                    op(4);
+                    op(64);
+                    op(0);
+                    op(11);
+                    local_get(load32(S_TMP));
+                }
+            }
+        }
+    }
+    let ety: i32 = load32(entry + 8);
+    if ety == TY_I32 {
+        i32_const(2);
+    } else {
+        if ety == TY_I8 || ety == TY_U8 {
+            i32_const(0);
+        } else {
+            i32_const(3);
+        }
+    }
+    op(116);
+    i32_const(band(256 + buf_len(B_STR, STRDATA) + 7, 0 - 8) + load32(entry + 16));
+    op(106);
+}
+
+// one task off the stack
+fn em_step(code: i32, a: i32) {
+    if code == ET_TEE {
+        op(34);
+        uleb(B_BODY, a);
+        dv_reset();
+        return;
+    }
+    if code == ET_TEEKEEP {
+        op(34);
+        uleb(B_BODY, a);
+        return;
+    }
+    if code == ET_TGET {
+        local_get(a);
+        return;
+    }
+    if code == ET_OP2 {
+        op(252);
+        uleb(B_BODY, a);
+        return;
+    }
+    if code == ET_OP3 {
+        op(253);
+        uleb(B_BODY, a);
+        return;
+    }
+    if code == ET_IVPOP {
+        rng_pop();
+        lit_clear();
+        return;
+    }
+    if code == ET_LITCLR {
+        lit_clear();
+        return;
+    }
+    if code == ET_SETLAST {
+        store32(S_LAST, a);
+        return;
+    }
+    if code == ET_ALOAD {
+        arr_address(a);
+        let aty: i32 = load32(load32(a + N_C) + 8);
+        if aty == TY_I32 {
+            op(40);
+            op(2);
+        } else {
+            if aty == TY_F64 {
+                op(43);
+                op(3);
+            } else {
+                if aty == TY_I8 {
+                    op(44);
+                    op(0);
+                } else {
+                    if aty == TY_U8 {
+                        op(45);
+                        op(0);
+                    } else {
+                        op(41);
+                        op(3);
+                    }
+                }
+            }
+        }
+        op(0);
+        return;
+    }
+    if code == ET_AADDR {
+        arr_address(a);
+        return;
+    }
+    if code == ET_ASTORE {
+        let sty: i32 = load32(load32(a + N_C) + 8);
+        if sty == TY_I32 {
+            op(54);
+            op(2);
+        } else {
+            if sty == TY_F64 {
+                op(57);
+                op(3);
+            } else {
+                if sty == TY_I8 || sty == TY_U8 {
+                    op(58);
+                    op(0);
+                } else {
+                    op(55);
+                    op(3);
+                }
+            }
+        }
+        op(0);
+        return;
+    }
+    if code == ET_EXPR {
+        em_expr(a);
+        return;
+    }
+    if code == ET_STMT {
+        em_stmt(a);
+        return;
+    }
+    if code == ET_STMTS {
+        let st: i32 = a;
+        while st != 0 && stmt_inline(st) {
+            let term: i32 = stmt_terminates(st);
+            store32(S_LAST, st);
+            st = load32(st + N_NEXT);
+            if term && st != 0 && !list_has_let(st) {
+                st = 0;
+            }
+        }
+        if st != 0 {
+            let rest: i32 = load32(st + N_NEXT);
+            if !(stmt_terminates(st) && rest != 0 && !list_has_let(rest)) {
+                tpush(ET_STMTS, rest);
+            }
+            // after this statement's own work has drained, it is the one the next statement sees
+            tpush(ET_SETLAST, st);
+            em_stmt(st);
+        }
+        return;
+    }
+    if code == ET_ARGS {
+        let arg: i32 = a;
+        while arg != 0 && (load32(arg) < NK_LEAF_END) {
+            em_leaf(arg);
+            arg = load32(arg + N_NEXT);
+        }
+        if arg != 0 {
+            tpush(ET_ARGS, load32(arg + N_NEXT));
+            em_expr(arg);
+        }
+        return;
+    }
+    if code == ET_OP {
+        op(a);
+        return;
+    }
+    if code == ET_I32 {
+        i32_const(a);
+        return;
+    }
+    if code == ET_I64 {
+        i64_const(i64(a));
+        return;
+    }
+    if code == ET_ULEB {
+        uleb(B_BODY, a);
+        return;
+    }
+    if code == ET_SET {
+        local_set(a);
+        return;
+    }
+    if code == ET_HSET {
+        store32(S_HOIST, a);
+        return;
+    }
+    if code == ET_HCUR {
+        store32(S_HCUR, a);
+        return;
+    }
+    if code == ET_LTY {
+        bput(B_LOCALS, tybyte(a));
+        return;
+    }
+    if code == ET_CALL {
+        call_fn(a);
+        return;
+    }
+    if code == ET_TCALL {
+        tailcall_fn(a);
+        return;
+    }
+    if code == ET_INTR {
+        bcopy(B_BODY, a + 1, load8(a));
+        return;
+    }
+    if code == ET_EXIT {
+        // 0.64: the compiler's own diagnostic path exits 1 through proc_exit instead of trapping. The
+        // import sits after fd_write and fd_read, so its index is 1 + userread.
+        i32_const(1);
+        op(16);
+        uleb(B_BODY, 1 + load32(S_USEREAD));
+        return;
+    }
+}
+
+fn em_block(block: i32) {
+    let base: i32 = load32(S_SP);
+    tpush(ET_STMTS, load32(block + N_A));
+    while load32(S_SP) > base {
+        let p: i32 = load32(S_SP) - 8;
+        store32(S_SP, p);
+        let code: i32 = load32(p);
+        if code == ET_OP {
+            op(load32(p + 4));
+        } else {
+            if code == ET_EXPR {
+                em_expr(load32(p + 4));
+            } else {
+                em_step(code, load32(p + 4));
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ module encoding
+
+// the parameter and result counts of a type record are LEB128, not single bytes: a function with 128 or
+// more parameters used to write a byte with the continuation bit set and produce an invalid module
+fn tyrec_uleb(v0: i32) {
+    let v: i32 = v0;
+    while v >= 128 {
+        tyrec_put(bor(band(v, 127), 128));
+        v = shru(v, 7);
+    }
+    tyrec_put(v);
+}
+
+fn uleb_read(p: i32) -> i32 {
+    let v: i32 = 0;
+    let sh: i32 = 0;
+    let i: i32 = 0;
+    while i < 5 {
+        let b: i32 = load8(p + i);
+        v = bor(v, shl(band(b, 127), sh));
+        if band(b, 128) == 0 {
+            return v;
+        }
+        sh = sh + 7;
+        i = i + 1;
+    }
+    return v;
+}
+
+fn uleb_bytes(p: i32) -> i32 {
+    let i: i32 = 0;
+    while i < 5 {
+        if band(load8(p + i), 128) == 0 {
+            return i + 1;
+        }
+        i = i + 1;
+    }
+    return 5;
+}
+
+fn tyrec_put(b: i32) {
+    let n: i32 = load32(TMP + 36);
+    store8(TYREC + n, b);
+    store32(TMP + 36, n + 1);
+}
+
+// add the type in TYREC, or find it. Returns its index.
+fn type_commit() -> i32 {
+    let n: i32 = load32(TMP + 36);
+    let p: i32 = TYPES;
+    let i: i32 = 0;
+    let count: i32 = load32(S_NTYPES);
+    while i < count {
+        let npl: i32 = uleb_bytes(p);
+        let np: i32 = uleb_read(p);
+        let rp: i32 = p + npl + np;
+        let rlen: i32 = npl + np + uleb_bytes(rp) + uleb_read(rp);
+        if rlen == n && same(p, TYREC, n) {
+            store32(TMP + 36, 0);
+            return i;
+        }
+        p = p + rlen;
+        i = i + 1;
+    }
+    if p + n > TYPES_END {
+        fail(SRC, "the program is too large for this compiler");
+    }
+    memcopy(p, TYREC, n);
+    store32(S_NTYPES, count + 1);
+    store32(S_TYPEBYTES, p + n - TYPES);
+    store32(TMP + 36, 0);
+    return count;
+}
+
+// a type of np parameters of one kind and nr results of one kind
+fn simple_type(np: i32, pty: i32, nr: i32, rty: i32) -> i32 {
+    tyrec_uleb(np);
+    let i: i32 = 0;
+    while i < np {
+        tyrec_put(pty);
+        i = i + 1;
+    }
+    tyrec_uleb(nr);
+    if nr > 0 {
+        tyrec_put(rty);
+    }
+    return type_commit();
+}
+
+fn user_type(f: i32) -> i32 {
+    let p: i32 = load32(f + N_A);
+    tyrec_uleb(count_chain(p));
+    while p != 0 {
+        tyrec_put(tybyte(load32(p + N_TY)));
+        p = load32(p + N_NEXT);
+    }
+    let packed: i32 = load32(f + N_C);
+    let r1: i32 = packed % 256;
+    let r2: i32 = packed / 256;
+    if r2 != 0 {
+        tyrec_uleb(2);
+        tyrec_put(tybyte(r1));
+        tyrec_put(tybyte(r2));
+    } else {
+        if r1 == 0 {
+            tyrec_uleb(0);
+        } else {
+            tyrec_uleb(1);
+            tyrec_put(tybyte(r1));
+        }
+    }
+    return type_commit();
+}
+
+// A helper body is copied with the call indexes of print_i64 and print_i32 filled in. Those indexes
+// grow with the number of host imports, so they are written as LEB128 and the size prefix is adjusted.
+fn helper_entry(which: i32) {
+    let n: i32 = helper_len(which);
+    let t: i32 = helper_text(which);
+    let imports: i32 = load32(S_IMPORTS);
+    if which == 1 {
+        let k: i32 = uleb_len(imports);
+        uleb(B_CODE, n + 2 * (k - 1));
+        bcopy(B_CODE, t, PATCH_PRINT64_A);
+        uleb(B_CODE, imports);
+        bcopy(B_CODE, t + PATCH_PRINT64_A + 1, PATCH_PRINT64_B - PATCH_PRINT64_A - 1);
+        uleb(B_CODE, imports);
+        bcopy(B_CODE, t + PATCH_PRINT64_B + 1, n - PATCH_PRINT64_B - 1);
+        return;
+    }
+    if which == 2 {
+        uleb(B_CODE, n + uleb_len(imports + 1) - 1);
+        bcopy(B_CODE, t, PATCH_PRINT32);
+        uleb(B_CODE, imports + 1);
+        bcopy(B_CODE, t + PATCH_PRINT32 + 1, n - PATCH_PRINT32 - 1);
+        return;
+    }
+    uleb(B_CODE, n);
+    bcopy(B_CODE, t, n);
+}
+
+fn put_name(desc: i32, s: i32) {
+    let n: i32 = cstrlen(s);
+    uleb(desc, n);
+    bcopy(desc, s, n);
+}
+
+// write the section payload collected in SECT to the output and clear it
+fn sect_flush(id: i32) {
+    let n: i32 = buf_len(B_SECT, SECT);
+    bput(B_OUT, id);
+    uleb(B_OUT, n);
+    bcopy(B_OUT, SECT, n);
+    store32(B_SECT, SECT);
+}
+
+fn compile() {
+    buf_init(B_BODY, BODY, BODY_END);
+    buf_init(B_CODE, CODE, CODE_END);
+    buf_init(B_FUNCS, FUNCS, FUNCS_END);
+    buf_init(B_OUT, OUT, OUT_END);
+    buf_init(B_SECT, SECT, SECT_END);
+    buf_init(B_LOCALS, LOCALS, LOCALS_END);
+    let userread: i32 = load32(S_USEREAD);
+    let nimp: i32 = load32(S_NIMP);
+    let imports: i32 = 2 + userread + nimp;
+    store32(S_IMPORTS, imports);
+    // 0.27: the abounds helper is emitted only when a literal index is outside its array
+    let needb: i32 = load32(S_NEEDB);
+    let nhelpers: i32 = 3 + userread + needb;
+    let nfn: i32 = load32(S_NFN);
+    // 0.37: only the functions a call, an export or main reaches are emitted
+    let nkeep: i32 = load32(S_NKEEP);
+    store32(S_FIRSTUSER, imports + nhelpers);
+
+    // fixed types, in the order the reference compiler adds them
+    let t_fd_write: i32 = simple_type(4, 127, 1, 127);
+    let t_write: i32 = simple_type(2, 127, 0, 0);
+    let t_print64: i32 = simple_type(1, 126, 0, 0);
+    let t_print32: i32 = simple_type(1, 127, 0, 0);
+    uleb(B_FUNCS, t_write);
+    uleb(B_FUNCS, t_print64);
+    uleb(B_FUNCS, t_print32);
+    if userread {
+        let t_read: i32 = simple_type(2, 127, 1, 127);
+        uleb(B_FUNCS, t_read);
+    }
+    if needb {
+        uleb(B_FUNCS, simple_type(2, 127, 1, 127));
+    }
+
+    // the types of the host imports come before the types of the functions
+    let imf: i32 = load32(S_FIRSTFN);
+    while imf != 0 {
+        if load32(imf + N_B) == 0 {
+            user_type(imf);
+        }
+        imf = load32(imf + N_NEXT);
+    }
+
+    uleb(B_CODE, nhelpers + nkeep + 1);
+    helper_entry(0);
+    helper_entry(1);
+    helper_entry(2);
+    if userread {
+        helper_entry(3);
+    }
+    if needb {
+        helper_entry(4);
+    }
+
+    let main_index: i32 = 0;
+    let main_returns: i32 = 0;
+    let f: i32 = load32(S_FIRSTFN);
+    while f != 0 {
+        if load32(f + N_B) != 0 && load32(f + N_TY) >= 0 {
+            let t: i32 = user_type(f);
+            uleb(B_FUNCS, t);
+            if lit_eq(load32(f + N_S), load32(f + N_E), "main") {
+                main_index = imports + nhelpers + load32(f + N_TY);
+                main_returns = load32(f + N_C) != 0;
+            }
+            store32(B_BODY, BODY);
+            store32(B_LOCALS, LOCALS);
+            // 0.29: two temporaries, i32 then i64; 0.34 adds the loop-invariant i32 one.
+            // user locals start three slots after the parameters.
+            bput(B_LOCALS, tybyte(TY_I32));
+            bput(B_LOCALS, tybyte(TY_I64));
+            bput(B_LOCALS, tybyte(TY_I32));
+            bput(B_LOCALS, tybyte(TY_I32));
+            bput(B_LOCALS, tybyte(TY_I32));
+            let tpc: i32 = 0;
+            let tp: i32 = load32(f + N_A);
+            while tp != 0 {
+                tpc = tpc + 1;
+                tp = load32(tp + N_NEXT);
+            }
+            store32(S_TMP, tpc);
+            // 0.44: the pointer locals are numbered after the function's own, so no user local moves
+            store32(S_VECS, tpc + 5 + count_lets(load32(load32(f + N_B) + N_A), 0));
+            store32(S_IVNEXT, tpc + 6 + count_lets(load32(load32(f + N_B) + N_A), 0));
+            store32(S_IVUSED, 0);
+            store32(S_RN, 0);
+            store32(S_LAST, 0);
+            store32(S_LITN, 0);
+            store32(S_RCNTS, 0);
+            store32(S_RCNTE, 0);
+            store32(S_HOIST, 0);
+            store32(S_HN, 0);
+            store32(S_HCUR, -1);
+            xv_stmts(load32(load32(f + N_B) + N_A));
+            em_block(load32(f + N_B));
+            // a function that returns a value must not fall off its end with nothing on
+            // the stack, which is what an if/else that returns on both sides leaves
+            if load32(f + N_C) != 0 {
+                let last: i32 = load32(load32(f + N_B) + N_A);
+                while last != 0 && load32(last + N_NEXT) != 0 {
+                    last = load32(last + N_NEXT);
+                }
+                if last != 0 && load32(last) != NK_RETURN {
+                    op(0);
+                }
+            }
+            bput(B_LOCALS, 123);
+            let ivu: i32 = load32(S_IVUSED);
+            while ivu > 0 {
+                bput(B_LOCALS, tybyte(TY_I32));
+                ivu = ivu - 1;
+            }
+            let nlocals: i32 = buf_len(B_LOCALS, LOCALS);
+            let blen: i32 = buf_len(B_BODY, BODY);
+            uleb(B_CODE, uleb_len(nlocals) + nlocals * 2 + blen + 1);
+            uleb(B_CODE, nlocals);
+            let li: i32 = 0;
+            while li < nlocals {
+                uleb(B_CODE, 1);
+                bput(B_CODE, load8(LOCALS + li));
+                li = li + 1;
+            }
+            bcopy(B_CODE, BODY, blen);
+            bput(B_CODE, 11);
+        }
+        f = load32(f + N_NEXT);
+    }
+
+    // _start calls main and drops its result
+    let t_start: i32 = simple_type(0, 0, 0, 0);
+    uleb(B_FUNCS, t_start);
+    store32(B_BODY, BODY);
+    call_fn(main_index);
+    if main_returns {
+        op(26);
+    }
+    let slen: i32 = buf_len(B_BODY, BODY);
+    uleb(B_CODE, slen + 2);
+    uleb(B_CODE, 0);
+    bcopy(B_CODE, BODY, slen);
+    bput(B_CODE, 11);
+    let start_index: i32 = imports + nhelpers + nkeep;
+
+    // the module
+    bput(B_OUT, 0);
+    bput(B_OUT, 97);
+    bput(B_OUT, 115);
+    bput(B_OUT, 109);
+    bput(B_OUT, 1);
+    bput(B_OUT, 0);
+    bput(B_OUT, 0);
+    bput(B_OUT, 0);
+
+    // types
+    uleb(B_SECT, load32(S_NTYPES));
+    let tp: i32 = TYPES;
+    let ti: i32 = 0;
+    while ti < load32(S_NTYPES) {
+        let tnpl: i32 = uleb_bytes(tp);
+        let tnp: i32 = uleb_read(tp);
+        let trp: i32 = tp + tnpl + tnp;
+        let rlen: i32 = tnpl + tnp + uleb_bytes(trp) + uleb_read(trp);
+        bput(B_SECT, 96);
+        bcopy(B_SECT, tp, rlen);
+        tp = tp + rlen;
+        ti = ti + 1;
+    }
+    sect_flush(1);
+
+    // imports
+    uleb(B_SECT, imports);
+    put_name(B_SECT, "wasi_snapshot_preview1");
+    put_name(B_SECT, "fd_write");
+    bput(B_SECT, 0);
+    uleb(B_SECT, 0);
+    if userread {
+        put_name(B_SECT, "wasi_snapshot_preview1");
+        put_name(B_SECT, "fd_read");
+        bput(B_SECT, 0);
+        uleb(B_SECT, 0);
+    }
+    // after fd_read, so the index is 1 + userread and the fd_read patches keep their offsets
+    put_name(B_SECT, "wasi_snapshot_preview1");
+    put_name(B_SECT, "proc_exit");
+    bput(B_SECT, 0);
+    uleb(B_SECT, t_print32);
+    let imn: i32 = load32(S_FIRSTFN);
+    while imn != 0 {
+        if load32(imn + N_B) == 0 {
+            put_name(B_SECT, "env");
+            let ns: i32 = load32(imn + N_S);
+            let ne: i32 = load32(imn + N_E);
+            uleb(B_SECT, ne - ns);
+            bcopy(B_SECT, ns, ne - ns);
+            bput(B_SECT, 0);
+            uleb(B_SECT, user_type(imn));
+        }
+        imn = load32(imn + N_NEXT);
+    }
+    sect_flush(2);
+
+    // functions
+    uleb(B_SECT, nhelpers + nkeep + 1);
+    bcopy(B_SECT, FUNCS, buf_len(B_FUNCS, FUNCS));
+    sect_flush(3);
+
+    // memory
+    uleb(B_SECT, 1);
+    bput(B_SECT, 0);
+    uleb(B_SECT, load32(S_PAGES));
+    sect_flush(5);
+
+    // globals
+    if load32(S_NGLOB) != 0 {
+        uleb(B_SECT, load32(S_NGLOB));
+        let gi: i32 = 0;
+        while gi < load32(S_NGLOB) {
+            let g: i32 = GLOBS + gi * 24;
+            bput(B_SECT, tybyte(load32(g + 8)));
+            bput(B_SECT, 1);
+            if load32(g + 8) == TY_I32 {
+                bput(B_SECT, 65);
+            } else {
+                bput(B_SECT, 66);
+            }
+            sleb(B_SECT, load64(g + 16));
+            bput(B_SECT, 11);
+            gi = gi + 1;
+        }
+        sect_flush(6);
+    }
+
+    // exports
+    uleb(B_SECT, 2 + load32(S_NEXP));
+    put_name(B_SECT, "_start");
+    bput(B_SECT, 0);
+    uleb(B_SECT, start_index);
+    put_name(B_SECT, "memory");
+    bput(B_SECT, 2);
+    uleb(B_SECT, 0);
+    let xi: i32 = 0;
+    while xi < load32(S_NEXP) {
+        let xf: i32 = load32(EXPORTS + xi * 4);
+        let xs: i32 = load32(xf + N_S);
+        uleb(B_SECT, load32(xf + N_E) - xs);
+        bcopy(B_SECT, xs, load32(xf + N_E) - xs);
+        bput(B_SECT, 0);
+        uleb(B_SECT, imports + nhelpers + load32(xf + N_TY));
+        xi = xi + 1;
+    }
+    sect_flush(7);
+
+    // code
+    let clen: i32 = buf_len(B_CODE, CODE);
+    bput(B_OUT, 10);
+    uleb(B_OUT, clen);
+    bcopy(B_OUT, CODE, clen);
+
+    // data: the newline the print helper uses, then the string literals
+    let strlen: i32 = buf_len(B_STR, STRDATA);
+    if strlen > 0 {
+        uleb(B_SECT, 2);
+    } else {
+        uleb(B_SECT, 1);
+    }
+    bput(B_SECT, 0);
+    bput(B_SECT, 65);
+    sleb(B_SECT, i64(NEWLINE_OFFSET));
+    bput(B_SECT, 11);
+    uleb(B_SECT, 1);
+    bput(B_SECT, 10);
+    if strlen > 0 {
+        bput(B_SECT, 0);
+        bput(B_SECT, 65);
+        sleb(B_SECT, i64(STR_BASE));
+        bput(B_SECT, 11);
+        uleb(B_SECT, strlen);
+        bcopy(B_SECT, STRDATA, strlen);
+    }
+    sect_flush(11);
+    store32(TMP + 40, t_fd_write);
+}
+
+// ----------------------------------------------------------------------- main
+
+fn read_source() {
+    let n: i32 = 0;
+    let reading: i32 = 1;
+    while reading {
+        if n >= SRC_MAX {
+            fail(SRC, "the source is larger than this compiler accepts");
+        }
+        let got: i32 = read_in(SRC + n, SRC_MAX - n);
+        if got <= 0 {
+            reading = 0;
+        } else {
+            n = n + got;
+        }
+    }
+    store32(S_SRCLEN, n);
+}
+
+fn write_all() {
+    let total: i32 = buf_len(B_OUT, OUT);
+    let done: i32 = 0;
+    while done < total {
+        let chunk: i32 = total - done;
+        if chunk > 65536 {
+            chunk = 65536;
+        }
+        write_out(OUT + done, chunk);
+        done = done + chunk;
+    }
+}
+
+fn main() -> i32 {
+    store32(S_PAGES, 1);
+    store32(S_SP, STK);
+    intr_init();
+    btab_init();
+    memcopy(CLS, class_table(), 256);
+    memcopy(PCLS, punct_table(), 256);
+    buf_init(B_STR, STRDATA, STRDATA_END);
+    store32(S_ASTP, AST);
+    read_source();
+    store32(S_POS, SRC);
+    lex(CUR);
+    if load32(CUR + T_KIND) == K_EOF {
+        memcopy(NXT, CUR, 32);
+    } else {
+        lex(NXT);
+    }
+    parse_program();
+    check_program();
+    compile();
+    write_all();
+    return 0;
+}

@@ -1,0 +1,1 @@
+fn main() -> i32 { store32(1000, 11); store32(1004, 22); memcopy(2000, 1000, 8); print(load32(2000) + load32(2004)); memfill(2000, 7, 4); print(load32(2000)); print(load32(2004)); memcopy(1002, 1000, 6); print(load8(1002)); return 0; }

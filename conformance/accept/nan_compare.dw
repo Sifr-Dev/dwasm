@@ -1,0 +1,1 @@
+fn main() -> i32 { let z: f64 = 0.0; let n: f64 = z / z; print(n == n); print(n != n); print(n < 1.0); print(n >= 1.0); return 0; }

@@ -1,0 +1,3 @@
+// expect: page count
+memory 0;
+fn main(){ }

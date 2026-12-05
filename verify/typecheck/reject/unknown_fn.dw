@@ -1,0 +1,2 @@
+// expect: unknown function
+fn main(){ nope(1); }

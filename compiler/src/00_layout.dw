@@ -1,0 +1,336 @@
+// dwc: the D compiler, written in D.
+//
+// It reads a D program on standard input and writes a WebAssembly module to
+// standard output. A compile error is printed as "line:col: message" on
+// standard output and the module exits with a trap.
+//
+// The language has no arrays, structs or globals, so the compiler keeps all of
+// its state in linear memory. The consts below are the memory map and the
+// field offsets of the syntax tree nodes.
+//
+// Types are i32, i64 and f64. Float literals are converted exactly, with no
+// floating point in the compiler itself (see 01_float.dw).
+
+memory 923;
+
+// ---------------------------------------------------------------- memory map
+
+const SRC = 65536;
+const SRC_MAX = 4194304;
+const AST = 4259840;
+const AST_END = 29425664;
+const ENV = 29425664;
+// entries of 16 bytes; the region between ENV and FNTAB holds ENV_MAX of them
+const ENV_MAX = 65536;
+const FNTAB = 30474240;
+const CONSTTAB = 30736384;
+const CONSTS = 30998528;
+const CONSTS_MAX = 16384;
+const TYPES = 31260672;
+const TYPES_END = 31326208;
+const STRDATA = 31326208;
+const STRDATA_END = 31342592;
+const LOCALS = 31342592;
+const LOCALS_END = 31408128;
+// locals of one function, one byte each in the emitter's locals buffer. Three of the
+// slots are the compiler's temporaries (i32, i64 in 0.26 and 0.29, and the loop-invariant
+// one in 0.34), so a function may declare LOCALS_MAX - 3 - (its parameters) locals.
+// Checked in the checker (0.31).
+const LOCALS_MAX = 65536;
+const BODY = 31522816;
+const BODY_END = 32571392;
+const CODE = 32571392;
+const CODE_END = 34668544;
+const FUNCS = 34668544;
+const FUNCS_END = 35192832;
+const SECT = 35192832;
+const SECT_END = 35717120;
+const OUT = 35717120;
+const OUT_END = 38862848;
+// the work stack, shared by the parser, the checker and the emitter in turn
+const STK = 38862848;
+const STK_END = 55640064;
+const HASH_MASK = 65535;
+const FN_MAX = 30000;
+// 0.37: the parameter count a validator accepts in one function (measured: 1,000 yes, 1,001 no)
+const PARAMS_MAX = 1000;
+const FDIG = 24576;
+const FTMP = 25600;
+const CLS = 26624;
+const PCLS = 26880;
+
+// control block: single values at fixed addresses
+const S_SRCLEN = 16384;
+const S_POS = 16388;
+const S_ASTP = 16392;
+const S_PAGES = 16396;
+const S_USEREAD = 16400;
+const S_STRLEN = 16404;
+const S_NCONST = 16408;
+const S_NFN = 16412;
+const S_FIRSTFN = 16416;
+const S_LASTFN = 16420;
+const S_ENVP = 16424;
+const S_SCOPE = 16428;
+const S_CURFN = 16432;
+const S_NTYPES = 16436;
+const S_NLOCALS = 16440;
+const S_PARAMC = 16444;
+const S_IMPORTS = 16448;
+const S_FIRSTUSER = 16452;
+const S_TYPEBYTES = 16456;
+const S_FND = 16608;
+const S_FDP = 16612;
+const S_FTR = 16616;
+// top of the work stack
+const S_SP = 16620;
+// exported functions: the count, and a list of their nodes
+const S_NEXP = 16624;
+const S_NGLOB = 16628;
+// globals: a hash table of entries (name start, name end, type, index with GFLAG, value as i64)
+const GLOBTAB = 55640064;
+const GLOBS = 55902208;
+const GLOBS_MAX = 1024;
+const GFLAG = 1073741824;
+// arrays: a hash table of entries (name start, name end, element type, size, offset in the array area)
+const S_NARR = 16632;
+const S_ARRBYTES = 16640;
+// host imports (import fn): how many
+const S_NIMP = 16644;
+// structs: tables of struct names and fields, and the buffer of synthetic names "static.field".
+// Each name in NAMEBUF is preceded by 4 bytes holding the source position of the identifier it came from.
+const S_NSTRUCT = 16648;
+const S_NFIELD = 16652;
+const S_NAMEP = 16656;
+// constant folding: the value of the last folded expression, as i64
+const CF_VAL = 16664;
+// the temporary i32 local of the function being emitted (local index), see arr_address
+const S_TMP = 16672;
+// 1 when some array access has a literal index outside the array, so the module needs abounds
+const S_NEEDB = 16676;
+// 0.34: the expression a loop body reads from the third temporary local instead of computing,
+// and the best candidate found so far in the loop being searched
+// 0.37: how many functions survive dead function elimination, and one bit per definition index
+// saying a call, an export or main reaches it (30,000 bits = 3,750 bytes, free until FDIG)
+const S_NKEEP = 16692;
+const S_REACH = 17000;
+// 0.39: the cross-statement value table, four entries of (expression, slot)
+const S_XV = 21000;
+const REACH_BYTES = 3750;
+const S_HOIST = 16680;
+// 0.40: up to three hoisted nodes per loop, each with its own temporary local
+const S_HLIST = 21100;
+const S_HN = 21124;
+const S_HCUR = 21128;
+// 0.44: the induction-variable plan of one loop (8 entries of 32 bytes, then the counters)
+const S_IVN = 21132;
+const S_IVNEXT = 21136;
+const S_IVUSED = 21140;
+// 0.61: the local holding a loop's step when the step is a variable, plus one, 0 when it is a literal
+const S_IVSTEP = 21152;
+const S_IVC = 21144;
+const S_IVK = 21148;
+const S_IVTAB = 21200;
+// 0.44: the additive terms of the planned accesses (node pointers), their count, and the loop body
+// and increment statement the invariance test reads
+const S_IVR = 21456;
+const S_IVRN = 21712;
+const S_IVBODY = 21716;
+const S_IVLAST = 21720;
+// 0.46: the range of a loop's counter inside its body (8 entries of name span, lo, hi), the depth,
+// the result of the last range query, and the statement emitted just before the current one
+const S_RN = 21724;
+const S_RSTK = 21760;
+const S_RLO = 21952;
+const S_RHI = 21960;
+const S_LAST = 21968;
+// 0.47: the last literal each of a few names was assigned, cleared at every branch and loop, so a
+// range can start from a value set a few statements before the loop
+const S_LITN = 21972;
+const S_LITTAB = 21976;
+const S_LITV = 22072;
+// 0.48: the counter a loop's condition bounds, so the sign walk knows what it is looking at
+const S_RCNTS = 22076;
+const S_RCNTE = 22080;
+// 0.49: the expression a name was last given (0 when the entry is a literal), and the entry the last
+// lookup read
+const S_LITX = 22084;
+const S_LITVX = 22100;
+// 0.50: the name a branch's condition proved a multiple of a power of two, and the exponent
+const S_EVNS = 22104;
+const S_EVNE = 22108;
+const S_EVK = 22112;
+// 0.55: the v128 local of a function, after its own locals and before the pointer locals
+const S_VECS = 22116;
+// 0.57: the call node allowed to be a two-result call, while its arguments are checked
+const S_PAIRLET = 22120;
+// 0.59: the magic number and the shift of a division by a constant that is not a power of two
+const S_MAGM = 22124;
+const S_MAGS = 22128;
+// 0.60: the quotient a statement keeps for a second division or remainder of the same name:
+// 0 nothing kept, 1 the quotient is in the i32 temporary local, 2 nothing more is kept
+const S_DVST = 22132;
+const S_DVQ = 22136;
+const S_DVD = 22140;
+// 0.62: compile-time evaluation: the step budget, the frame pointer, the value and the type the last
+// evaluated expression left, whether a return happened, and how deep the calls are
+const S_CE_STEPS = 22144;
+const S_CE_SP = 22148;
+const S_CE_RET = 22152;
+const S_CE_RTY = 22160;
+const S_CE_DONE = 22164;
+const S_CE_DEPTH = 22168;
+const S_HBEST = 16684;
+const S_HCNT = 16688;
+const NAMEBUF = 56229888;
+const NAMEBUF_MAX = 4194304;
+const STRUCTTAB = 60424192;
+const STRUCT_MAX = 256;
+const FIELDTAB = 60428288;
+const FIELD_MAX = 2048;
+const ARRTAB = 55926784;
+const ARRS = 56188928;
+const ARRS_MAX = 1024;
+const EXPORTS = 32768;
+const EXP_MAX = 4096;
+// the built-in table, four words each (see intr_init)
+const INTR_REC = 16704;
+// the binary operator table (see btab_init)
+const BTAB = 17152;
+// buffer descriptors: pointer, then end
+const B_BODY = 16464;
+const B_CODE = 16472;
+const B_OUT = 16480;
+const B_SECT = 16488;
+const B_FUNCS = 16496;
+const B_LOCALS = 16504;
+const B_STR = 16512;
+// the two tokens the parser looks at
+const CUR = 16544;
+const NXT = 16576;
+const MSG = 17408;
+const TMP = 18432;
+const TYREC = 18688;
+
+// token fields
+const T_KIND = 0;
+const T_START = 4;
+const T_END = 8;
+const T_AUX = 12;
+const T_NUM = 16;
+
+const K_EOF = 0;
+const K_INT = 1;
+const K_FLOAT = 2;
+const K_IDENT = 3;
+const K_KW = 4;
+const K_PUNCT = 5;
+const K_STR = 6;
+
+const KW_FN = 1;
+const KW_LET = 2;
+const KW_IF = 3;
+const KW_ELSE = 4;
+const KW_WHILE = 5;
+const KW_RETURN = 6;
+const KW_PRINT = 7;
+const KW_I32 = 8;
+const KW_I64 = 9;
+const KW_F64 = 10;
+const KW_TRUE = 11;
+const KW_FALSE = 12;
+// 0.56: switch and case
+const KW_SWITCH = 13;
+const KW_CASE = 14;
+
+const P_ARROW = 1;
+const P_EQEQ = 2;
+const P_NE = 3;
+const P_LE = 4;
+const P_GE = 5;
+const P_ANDAND = 6;
+const P_OROR = 7;
+const P_LBRACE = 8;
+const P_RBRACE = 9;
+const P_LPAREN = 10;
+const P_RPAREN = 11;
+const P_SEMI = 12;
+const P_COMMA = 13;
+const P_COLON = 14;
+const P_ASSIGN = 15;
+const P_PLUS = 16;
+const P_MINUS = 17;
+const P_STAR = 18;
+const P_SLASH = 19;
+const P_PERCENT = 20;
+const P_LT = 21;
+const P_GT = 22;
+const P_BANG = 23;
+const P_LBRACK = 24;
+const P_RBRACK = 25;
+const P_DOT = 26;
+
+// syntax tree nodes are 32 bytes: kind, three operands, type, name span, next
+const N_KIND = 0;
+const N_A = 4;
+const N_B = 8;
+const N_C = 12;
+const N_TY = 16;
+const N_S = 20;
+const N_E = 24;
+const N_NEXT = 28;
+
+// the leaves, the nodes with no children, are the kinds below NK_LEAF_END
+const NK_LEAF_END = 5;
+const NK_INT = 1;
+const NK_BOOL = 2;
+const NK_VAR = 3;
+const NK_CALL = 18;
+const NK_INDEX = 19;
+const NK_ISTORE = 20;
+// 0.57: `let a, b = f()` binds two results
+const NK_LET2 = 21;
+const NK_CAST = 5;
+const NK_UNARY = 6;
+const NK_BINARY = 7;
+const NK_LET = 8;
+const NK_ASSIGN = 9;
+const NK_IF = 10;
+const NK_WHILE = 11;
+const NK_RETURN = 12;
+const NK_PRINT = 13;
+const NK_EXPRSTMT = 14;
+const NK_BLOCK = 15;
+const NK_FN = 16;
+const NK_PARAM = 17;
+const NK_FLOAT = 4;
+
+const OP_ADD = 1;
+const OP_SUB = 2;
+const OP_MUL = 3;
+const OP_DIV = 4;
+const OP_REM = 5;
+const OP_EQ = 6;
+const OP_NE = 7;
+const OP_LT = 8;
+const OP_GT = 9;
+const OP_LE = 10;
+const OP_GE = 11;
+const OP_AND = 12;
+const OP_OR = 13;
+
+const UN_NEG = 1;
+const UN_NOT = 2;
+
+// value types: 0 is void, or no expected type
+const TY_VOID = 0;
+const TY_I32 = 1;
+const TY_I64 = 2;
+const TY_F64 = 3;
+const TY_I8 = 4;
+const TY_U8 = 5;
+
+// where the fixed helpers live in the print area of the output memory
+const NEWLINE_OFFSET = 0;
+const STR_BASE = 256;
+const STR_LIMIT = 16384;
