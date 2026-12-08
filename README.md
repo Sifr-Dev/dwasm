@@ -8,7 +8,7 @@ There is no LLVM, no binaryen, no `wat2wasm`, no third party code generator. The
 
 ## Where the seed came from
 
-Read this first, because it is the honest part of the story. Versions 0.1 to 0.5 of this project (then called dwasm-rs) had their compiler written in Rust. In 0.5.0 that Rust compiler built the D compiler for the first time. The module it produced is committed as `seed/dwc-0.5.0.wasm` (17,852 bytes, sha256 `bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337`), and 0.6.0 is built from it. That is where the compiler started, and the Rust compiler is not hidden: it is in the git history, with the tags `v0.4.0-rust` and `v0.5.0-rust`, and nothing in the tip of the tree depends on it. `seed/SEED.md` says the same in more detail. Git history starts at the import of 0.4.0, because versions 0.1 to 0.3 were not under version control; they are not reconstructed.
+Read this first, because it is the honest part of the story. Versions 0.1 to 0.5 of this project (then called dwasm-rs) had their compiler written in Rust. In 0.5.0 that Rust compiler built the D compiler for the first time. The module it produced is committed as `seed/dwc-0.5.0.wasm` (17,852 bytes, sha256 `bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337`), and 0.6.0 is built from it. The restored public history contains only the current D/WebAssembly tree; the older Rust compiler sources and `v0.4.0-rust` / `v0.5.0-rust` tags are not present in this replacement repository. `seed/SEED.md` documents the preserved seed, not a complete historical lineage.
 
 ## Bootstrap
 
