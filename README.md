@@ -2,13 +2,13 @@
 
 **English** | [العربية](README.ar.md)
 
-A compiler for the D language that is itself a WebAssembly module, and is written in D. It reads a D source file on standard input and writes a WebAssembly binary to standard output. `dist/dwc.wasm` is the compiler: 64,034 bytes, with no Rust, C or other language in the tree. The only thing it needs to run is a WebAssembly runtime (wasmtime or Node), and the only thing it needs to be rebuilt is itself plus a seed module that is committed in `seed/`.
+A compiler for the D language that is itself a WebAssembly module, and is written in D. It reads a D source file on standard input and writes a WebAssembly binary to standard output. `dist/dwc.wasm` is the compiler: 78,650 bytes, with no Rust, C or other language in the tree. The only thing it needs to run is a WebAssembly runtime (wasmtime or Node), and the only thing it needs to be rebuilt is itself plus a seed module that is committed in `seed/`.
 
 There is no LLVM, no binaryen, no `wat2wasm`, no third party code generator. The lexer, parser, type checker, the decimal to double conversion and the encoder that writes every byte of the module are in `compiler/`, 7,837 lines of D in 9 files (the parts are concatenated into `compiler/dwc.dw` by `tools/build.sh`).
 
 ## Where the seed came from
 
-Read this first, because it is the honest part of the story. Versions 0.1 to 0.5 of this project (then called dwasm-rs) had their compiler written in Rust. In 0.5.0 that Rust compiler built the D compiler for the first time. The module it produced is committed as `seed/dwc-0.5.0.wasm` (17,852 bytes, sha256 `bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337`), and 0.6.0 is built from it. The restored public history contains only the current D/WebAssembly tree; the older Rust compiler sources and `v0.4.0-rust` / `v0.5.0-rust` tags are not present in this replacement repository. `seed/SEED.md` documents the preserved seed, not a complete historical lineage.
+The seed. Versions 0.1 to 0.5 of this project (then called dwasm-rs) had their compiler written in Rust. In 0.5.0 that Rust compiler built the D compiler for the first time. The module it produced is committed as `seed/dwc-0.5.0.wasm` (17,852 bytes, sha256 `bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337`), and 0.6.0 is built from it. The restored public history contains only the current D/WebAssembly tree; the older Rust compiler sources and `v0.4.0-rust` / `v0.5.0-rust` tags are not present in this replacement repository. `seed/SEED.md` documents the preserved seed, not a complete historical lineage.
 
 ## Bootstrap
 

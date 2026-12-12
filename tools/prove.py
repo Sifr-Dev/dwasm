@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """One command bootstrap proof (make prove).
 
-Route R: the Rust compiler at tag v0.5.0-rust (built from git with cargo) compiles the
-         0.5.0 D compiler source. The result must equal seed/dwc-0.5.0.wasm.
-Route S: the seed compiles the current compiler/dwc.dw, three stages, on wasmtime and Node.
-         stage 2 == stage 3 on each host, and both hosts agree.
-Route F: the 0.5.0 compiler source compiled by the seed gives the seed back (fixpoint at 0.5).
-The tag's Rust source is the root of trust. Python is only used to run this script."""
+The committed seed checksum is verified, then the seed compiles the current
+compiler/dwc.dw in three stages on wasmtime and Node. Stage 2 must equal stage 3
+on each host, both hosts must agree, and the result must equal dist/dwc.wasm.
+
+The historical Rust source and its tags are not part of this checkout; this
+proof starts at the committed seed. Python only runs the script."""
 import hashlib, os, shutil, subprocess, sys, tempfile, json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,32 +24,35 @@ def run(host, wasm, data):
     if p.returncode: sys.exit("compile failed: " + p.stdout.decode("latin1")[:200])
     return p.stdout
 
+def stage1_source(src):
+    # The seed does not know the exit1 built-in; stage 1 swaps the marked line
+    # for trap(), exactly as tools/bootstrap.py does.
+    out = []
+    swapped = 0
+    for line in src.decode().splitlines(True):
+        if "@stage1=" in line:
+            indent = line[:len(line) - len(line.lstrip())]
+            repl = line.split("@stage1=", 1)[1].split("//")[0].strip()
+            out.append(indent + repl + "\n")
+            swapped += 1
+        else:
+            out.append(line)
+    if swapped != 1:
+        sys.exit("the stage-1 marker appears %d times, wanted exactly 1" % swapped)
+    return "".join(out).encode()
+
 seed = open(SEED, "rb").read()
 print("seed        %6d bytes  sha256 %s" % (len(seed), sha(seed)))
+check("seed sha256", sha(seed) == "bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337")
 work = tempfile.mkdtemp(prefix="dwasm-prove-")
 
-# Route R
-rs = os.path.join(work, "rust")
-os.makedirs(rs)
-arch = subprocess.run(["git", "-C", ROOT, "archive", "v0.5.0-rust"], capture_output=True, check=True).stdout
-subprocess.run(["tar", "-x", "-C", rs], input=arch, check=True)
-subprocess.run(["sh", "selfhost/build.sh"], cwd=rs, check=True)
-subprocess.run(["cargo", "build", "--release", "--offline", "-q"], cwd=rs, check=True)
-old_src = open(os.path.join(rs, "selfhost", "dwc.dw"), "rb").read()
-r = subprocess.run([os.path.join(rs, "target", "release", "dwasm-rs"), "-", "-o", "-"], input=old_src, capture_output=True, check=True).stdout
-print("rust 0.5.0  %6d bytes  sha256 %s   (rustc %s)" % (len(r), sha(r), subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip()))
-check("R: Rust compiler output == seed", r == seed)
-
-# Route F and S
-for host in ("wasmtime", "node"):
-    f = run(host, SEED, old_src)
-    check("F[%s]: seed compiling the 0.5.0 source gives the seed" % host, f == seed)
 cur_src = open(SRC, "rb").read()
+stage1_src = stage1_source(cur_src)
 finals = []
 for host in ("wasmtime", "node"):
     cur = SEED; outs = []
     for st in (1, 2, 3):
-        b = run(host, cur, cur_src)
+        b = run(host, cur, stage1_src if st == 1 else cur_src)
         cur = os.path.join(work, "s%d-%s.wasm" % (st, host)); open(cur, "wb").write(b); outs.append(b)
         print("S[%s] stage %d %6d bytes sha256 %s" % (host, st, len(b), sha(b)))
     check("S[%s]: stage2 == stage3" % host, outs[1] == outs[2])

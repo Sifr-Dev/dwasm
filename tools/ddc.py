@@ -15,16 +15,11 @@ threading.stack_size(512 * 1024 * 1024)
 sha = lambda b: hashlib.sha256(b).hexdigest()
 src = open(os.path.join(ROOT, "compiler", "dwc.dw"), "rb").read()
 res = {}
-old = subprocess.run(["git", "-C", ROOT, "show", "v0.5.0-rust:selfhost/dwc.dw"], capture_output=True, check=True).stdout
 def work():
     from dwasm.parser import parse
     from dwasm.check import check
     from dwasm.codegen import compile_program
     res["A"] = compile_program(check(parse(src.decode("latin-1"))))
-    # the 0.5.0 seed predates every optimisation, so that one compile turns them off by argument
-    res["old"] = compile_program(check(parse(old.decode("latin-1"))), fold=False)
-    # and the current source again, with the default, to show the seed mode did not leak
-    res["after"] = compile_program(check(parse(src.decode("latin-1"))))
 t = threading.Thread(target=work); t.start(); t.join()
 A = res["A"]
 path = "/tmp/dwasm-ddc-A.wasm"; open(path, "wb").write(A)
@@ -38,9 +33,7 @@ for host in ("wasmtime", "node"):
     print("B %-9s A compiling it %6d bytes %s" % (host, len(B), sha(B)))
     ok = ok and B == A
 seed = open(os.path.join(ROOT, "seed", "dwc-0.5.0.wasm"), "rb").read()
-print("python compiler on the 0.5.0 source, folding off, == seed (built by Rust): %s" % (res["old"] == seed))
-ok = ok and res["old"] == seed
-print("a compile after the seed mode is unaffected by it: %s" % (res["after"] == A))
-ok = ok and res["after"] == A
+print("seed sha256 == documented checksum: %s" % (sha(seed) == "bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337"))
+ok = ok and sha(seed) == "bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337"
 print("A == B == C: %s" % ok)
 sys.exit(0 if ok else 1)
