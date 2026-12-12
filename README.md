@@ -29,7 +29,7 @@ Stage 2 and stage 3 are the same bytes on both hosts. Stage 1 and stage 2 are th
 ## Why it is small and quick under wasm
 
 - Everything lives in linear memory at fixed addresses, written down at the top of `compiler/src/00_layout.dw`: the source, a syntax tree of 32 byte nodes in an arena, the environment stack, two open addressing hash tables (functions and constants) and the output buffers. There is no allocator and no free.
-- The module is 43,996 bytes today. This section was written at 0.9, when it was 25,540 bytes, and the point it makes has held at every size since: the runtime has to compile the module to machine code on every plain `wasmtime run`, and that is where the compiler beats the Rust build of 0.4.0 end to end, 141,234 bytes of module against 25,540 then.
+- The module is 78,650 bytes today (24,739 gzipped). This section was written at 0.9, when it was 25,540 bytes, and the point it makes has held at every size since: the runtime has to compile the module to machine code on every plain `wasmtime run`, and that is where the compiler beats the Rust build of 0.4.0 end to end, 141,234 bytes of module against 25,540 then.
 - Lexing is table driven: a 256 entry class table and a punctuation table, copied to fixed addresses at start, and keyword matching by length and first byte. The tables are not behind a function call on the hot path.
 - Names are spans into the source. Comparing two names checks the length and the first byte before the rest.
 - The checker numbers local slots and writes the resolved function or built in on each call node, so the emitter does no lookups.
@@ -196,7 +196,7 @@ Measured (bench/ab.py, interleaved, 201 rounds): precompiled compile time is equ
 
 ## What 0.11 adds: verifiable compilation
 
-`make prove` and `tools/ddc.py` require the missing `v0.5.0-rust` tag. To verify the preserved seed in a fresh checkout, run `sha256sum seed/dwc-0.5.0.wasm` and compare the result with [the seed checksum](seed/SEED.md). This checks the binary, not the compiler that produced it.
+`make prove` verifies the committed seed SHA-256, builds the current compiler from it in three stages on wasmtime and Node, checks that stage 2 equals stage 3 and that the result matches `dist/dwc.wasm`, then runs `make ddc` to compare the independent Python compiler's output. The historical Rust source is not required. [docs/VERIFY.md](docs/VERIFY.md) lists the exact checks and their limits.
 
 The following results describe the 0.11 verification run:
 

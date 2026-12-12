@@ -52,7 +52,8 @@ wasmtime, node = which("wasmtime"), which("node")
 wat2wasm, wasm_tools = which("wat2wasm"), which("wasm-tools")
 asc = os.path.join(HERE, "as", "node_modules", "assemblyscript", "bin", "asc.js")
 dwc = os.path.join(ROOT, "dist", "dwc.wasm")
-# the 0.4.0 build is in the git history, in the commit that imported 0.4.0
+# The historical 0.4.0 build is used only when its tag is available;
+# otherwise the benchmark runs without that optional baseline.
 old = os.path.join(tmp, "dwasm-0.4.0.wasm")
 blob = subprocess.run(["git", "-C", ROOT, "show", "v0.4.0-rust:dist/dwasm-rs.wasm"], capture_output=True)
 if blob.returncode == 0:

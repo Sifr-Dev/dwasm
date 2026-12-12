@@ -19,8 +19,8 @@ This page records what the compiler and the benchmarks do not do, so the claims 
 
 ## Self hosting and the seed
 
-- The seed (`seed/dwc-0.5.0.wasm`) was produced by the Rust compiler of 0.5.0. The Rust source is in git history at `v0.5.0-rust`, not in the tip. Git history starts at the 0.4.0 import; 0.1 to 0.3 were not under version control.
-- "Self hosted" here means one measured thing: stage 2 equals stage 3 byte for byte, under wasmtime 27.0.0 and Node v22.23.5. It also holds that stage 1 (built by the seed) equals stage 2.
+- The seed (`seed/dwc-0.5.0.wasm`) was produced by the Rust compiler of 0.5.0. That Rust source and its historical tags are not available in this checkout; the preserved seed is the starting point for `make prove`.
+- "Self hosted" here means one measured thing: stage 2 equals stage 3 byte for byte, under wasmtime 27.0.0 and Node v22.23.5. Stage 1 may differ from stage 2 when the compiler's own output changed after the seed was built.
 - The float conversion uses at most 800 significant digits and a sticky flag for the rest, which is exact for correct rounding of a double. It was checked against Python's `float()`, not proved.
 
 ## Verification
