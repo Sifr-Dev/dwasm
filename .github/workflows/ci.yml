@@ -19,5 +19,7 @@ jobs:
         run: |
           curl -fsSL https://wasmtime.dev/install.sh | bash
           echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+      - name: Install Rust and wasm-tools
+        run: cargo install --locked wasm-tools
       - name: Bootstrap, double-compile, and conformance
         run: make prove
