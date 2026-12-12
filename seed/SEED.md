@@ -7,7 +7,7 @@ builds itself.
 Where it came from, plainly: versions 0.1 to 0.5 of this project had a compiler written in
 Rust (`dwasm-rs`). In 0.5.0 that compiler built the D compiler for the first time. This file
 is that build, stage 2 of the 0.5.0 bootstrap, byte for byte the same as stage 1 and stage 3.
-The Rust source is not in this tree. It is in the git history at the tag `v0.5.0-rust`.
+This checkout includes the seed binary. The Rust compiler source and the `v0.5.0-rust` tag are unavailable here.
 
     sha256  bcf21b0151a050a3ef02e1c09b5a1db1ab84f21d4dca720f35774a64e87f6337
     size    17852 bytes

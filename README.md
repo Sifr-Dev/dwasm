@@ -196,7 +196,9 @@ Measured (bench/ab.py, interleaved, 201 rounds): precompiled compile time is equ
 
 ## What 0.11 adds: verifiable compilation
 
-`make prove` rebuilds the trust chain in about 6 seconds and prints every hash:
+`make prove` and `tools/ddc.py` require the missing `v0.5.0-rust` tag. To verify the preserved seed in a fresh checkout, run `sha256sum seed/dwc-0.5.0.wasm` and compare the result with [the seed checksum](seed/SEED.md). This checks the binary, not the compiler that produced it.
+
+The following results describe the 0.11 verification run:
 
 - The Rust compiler from the git tag `v0.5.0-rust`, built with cargo (rustc 1.100.1), compiles the 0.5.0 D compiler. The result is the committed seed, 17,852 bytes, sha256 `bcf21b01...87f6337`.
 - The seed compiles the current compiler in three stages on wasmtime 27.0.0 and on Node v22.23.5. Stage 2 equals stage 3, the hosts agree, and the result is `dist/dwc.wasm` (25,955 bytes, sha256 `01355c32...3b98b41`).
